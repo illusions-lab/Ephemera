@@ -12,7 +12,7 @@ cleanup() {
   fi
   sudo systemctl stop ephemera.service ephemera-ci-github.service 2>/dev/null || true
   if [[ -f "$work/hosts" ]]; then sudo cp "$work/hosts" /etc/hosts; fi
-  rm -rf "$work"
+  sudo rm -rf -- "$work"
 }
 trap cleanup EXIT
 
