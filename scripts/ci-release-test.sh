@@ -102,7 +102,8 @@ if "${apply[@]}"; then
 fi
 test "$(systemctl show -p MainPID --value ephemera.service)" = "$service_pid"
 assert_config_state unknown
-sudo sed -i 's/max_concurrent: 0/max_concurrent: 3/; /scale_set_name:/a\  labels: [verified-route]' "$draft"
+sudo sed -i 's/max_concurrent: 0/max_concurrent: 3/; s/^\([[:space:]]*\)scale_set_name:.*$/&\n\1labels: [verified-route]/' "$draft"
+sudo ephe config validate --config "$draft"
 sudo ephe service restart
 grep -q 'max_concurrent: 2' "$active"
 assert_config_state pending
