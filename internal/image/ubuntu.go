@@ -33,7 +33,11 @@ type Config struct {
 
 // Prepare returns an immutable disk only after a successful guest boot check.
 func Prepare(ctx context.Context, root string, cfg Config, logger *slog.Logger) (Image, error) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	timeout := 30 * time.Minute
+	if cfg.Platform.Tag == Ubuntu2604 && cfg.Platform.Arch == "arm64" {
+		timeout = 45 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if err := cfg.Platform.Validate(); err != nil {
 		return Image{}, err
@@ -116,6 +120,9 @@ func imageCacheKey(cfg Config) (string, error) {
 	if cfg.Platform.Arch == "arm64" {
 		io.WriteString(hash, "arm64-uefi-v3\x00")
 	}
+	if cfg.Platform.Tag == Ubuntu2604 && cfg.Platform.Arch == "arm64" {
+		io.WriteString(hash, armUbuntuAPT)
+	}
 	io.WriteString(hash, runnerUnit+runnerLauncher+bootConfig+RunnerCloudConfig(""))
 	return cfg.Platform.Tag + "-" + cfg.Platform.Arch + "-" + hex.EncodeToString(hash.Sum(nil)), nil
 }
@@ -179,6 +186,8 @@ write_files:
 
 var bootConfig = runnerCloudConfig("ephemera-offline-smoke", true)
 
+const armUbuntuAPT = `Acquire::Retries "2"; Acquire::http::Timeout "20"; Acquire::https::Timeout "20"; Acquire::ForceIPv4 "true";`
+
 func (c cache) buildUbuntu(ctx context.Context, work string, cfg Config) error {
 	platform, _ := qemuplatform.ForArch(cfg.Platform.Arch)
 	rootPartition := "/dev/sda1"
@@ -241,6 +250,10 @@ func (c cache) buildUbuntu(ctx context.Context, work string, cfg Config) error {
 		snapshotCleanup = []string{"--delete", "/etc/apt/apt.conf.d/90ephemera-snapshot"}
 	}
 	customize := append([]string{"--format", "qcow2", "-a", disk, "--no-logfile"}, snapshotArgs...)
+	if cfg.Platform.Tag == Ubuntu2604 && cfg.Platform.Arch == "arm64" {
+		customize = append(customize, "--write", "/etc/apt/apt.conf.d/90ephemera-network:"+armUbuntuAPT)
+		snapshotCleanup = append(snapshotCleanup, "--delete", "/etc/apt/apt.conf.d/90ephemera-network")
+	}
 	customize = append(customize,
 		"--upload", runner+":/tmp/ephemera-runner.tar.gz",
 		"--upload", filepath.Join(temp, "runner.service")+":/etc/systemd/system/ephemera-runner.service",

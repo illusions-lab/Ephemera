@@ -21,7 +21,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(inputs.linux_amd64_only && '[{"arch":"amd64","runner":"ubuntu-24.04","qemu":"qemu-system-x86","image":"ubuntu"},{"arch":"amd64","runner":"ubuntu-26.04","qemu":"qemu-system-x86","image":"ubuntu-26.04"}]' || '[{"arch":"amd64","runner":"ubuntu-24.04","qemu":"qemu-system-x86","image":"ubuntu"},{"arch":"arm64","runner":"ubuntu-24.04-arm","qemu":"qemu-system-arm qemu-efi-aarch64","image":"ubuntu"},{"arch":"amd64","runner":"ubuntu-26.04","qemu":"qemu-system-x86","image":"ubuntu-26.04"},{"arch":"arm64","runner":"ubuntu-26.04-arm","qemu":"qemu-system-arm qemu-efi-aarch64","image":"ubuntu-26.04"}]') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 50
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,5 +59,5 @@ jobs:
             sudo dpkg-divert --local --rename --add "$(command -v passt)"
           fi
       - name: Verify packaged daemon and runner image
-        timeout-minutes: 45
+        timeout-minutes: 55
         run: scripts/ci-release-test.sh "$RUNNER_TEMP/vm-bundle" "${{ matrix.image }}"
