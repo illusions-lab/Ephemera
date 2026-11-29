@@ -15,12 +15,15 @@ scale_set_labels = []
 
 class Handler(BaseHTTPRequestHandler):
     def reply(self, status, body=None):
+        payload = json.dumps(body).encode() if body is not None else b""
         self.send_response(status)
+        if status != 204:
+            self.send_header("Content-Length", str(len(payload)))
         if body is not None:
             self.send_header("Content-Type", "application/json")
         self.end_headers()
         if body is not None:
-            self.wfile.write(json.dumps(body).encode())
+            self.wfile.write(payload)
 
     def do_POST(self):
         path = urlsplit(self.path).path
@@ -54,6 +57,7 @@ class Handler(BaseHTTPRequestHandler):
             tag = (root / "latest").read_text().strip()
             self.send_response(302)
             self.send_header("Location", prefix + "tag/" + tag)
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         if path.startswith(prefix + "tag/"):
@@ -64,6 +68,7 @@ class Handler(BaseHTTPRequestHandler):
                 asset = root / parts[-2] / parts[-1]
                 if asset.is_file():
                     self.send_response(200)
+                    self.send_header("Content-Length", str(asset.stat().st_size))
                     self.end_headers()
                     with asset.open("rb") as source:
                         shutil.copyfileobj(source, self.wfile)

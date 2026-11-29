@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRunRotatesDaemonLogAndRecordsStartupError(t *testing.T) {
@@ -33,8 +34,22 @@ func TestRunRotatesDaemonLogAndRecordsStartupError(t *testing.T) {
 	if !strings.Contains(string(logs), "Daemon stopped") || !strings.Contains(string(logs), config) {
 		t.Fatalf("active log does not contain the startup error: %s", logs)
 	}
-	archives, err := filepath.Glob(filepath.Join(dir, "daemon-*.log*"))
-	if err != nil || len(archives) == 0 {
-		t.Fatalf("expected a rotated archive, got %v (%v)", archives, err)
+	// Compression runs in a background worker. Wait until it removes the
+	// original archive before TempDir starts deleting the directory.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		compressed, err := filepath.Glob(filepath.Join(dir, "daemon-*.log.gz"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(compressed) == 1 {
+			if _, err := os.Stat(strings.TrimSuffix(compressed[0], ".gz")); os.IsNotExist(err) {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("rotated archive was not compressed")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
