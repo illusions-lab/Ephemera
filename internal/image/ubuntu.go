@@ -194,9 +194,12 @@ func (c cache) buildUbuntu(ctx context.Context, work string, cfg Config) error {
 		return fmt.Errorf("prepare base disk: %w", err)
 	}
 	if cfg.Platform.Arch == "arm64" {
-		out, err := exec.CommandContext(ctx, "guestfish", "--ro", "--format=qcow2", "-a", base, "run", ":", "inspect-os").CombinedOutput()
+		var stderr bytes.Buffer
+		inspect := exec.CommandContext(ctx, "guestfish", "--ro", "--format=qcow2", "-a", base, "run", ":", "inspect-os")
+		inspect.Stderr = &stderr
+		out, err := inspect.Output()
 		if err != nil {
-			return fmt.Errorf("inspect ARM64 root partition: %w: %s", err, strings.TrimSpace(string(out)))
+			return fmt.Errorf("inspect ARM64 root partition: %w: %s", err, strings.TrimSpace(stderr.String()))
 		}
 		rootPartition = strings.TrimSpace(string(out))
 		if !regexp.MustCompile(`^/dev/sda[0-9]+$`).MatchString(rootPartition) {

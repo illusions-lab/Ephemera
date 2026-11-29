@@ -51,7 +51,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200, {"count": 1, "value": [{"id": 1, "name": name, "labels": scale_set_labels}]})
         if path == "/queue":
             time.sleep(1)
-            return self.reply(204)
+            return self.reply(202)
         prefix = "/illusions-lab/Ephemera/releases/"
         if path == prefix + "latest":
             tag = (root / "latest").read_text().strip()
