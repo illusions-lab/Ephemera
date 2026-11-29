@@ -13,9 +13,14 @@ Ephemera connects to GitHub through a GitHub App and Runner Scale Sets. Each job
 
 ### Linux
 
-**Recommended AMD64 host:** A 10th-generation Intel Core i5 or newer with 32 GB of RAM. Install Ubuntu Server 24.04 LTS directly on the hardware and use KVM for job VMs.
+**Recommended AMD64 hardware:** A 10th-generation Intel Core i5 or newer with 32 GB of RAM. For production, run the host directly on the hardware with KVM enabled.
 
-Ubuntu Server 24.04 LTS is our validated Linux host on AMD64 and ARM64. Ephemera's Linux GitHub Actions runner image tooling is built and tested around Ubuntu. Debian and Red Hat Enterprise Linux have yet to be validated as runner hosts.
+| Host OS | Validation status |
+| --- | --- |
+| Ubuntu Server 24.04 LTS | Validated on AMD64 and ARM64. |
+| Ubuntu Server 26.04 LTS | AMD64 test target, including a virtualized host with nested KVM. End-to-end acceptance is pending. |
+
+Linux job VMs can use the Ubuntu 24.04 or 26.04 base build for the host architecture. For a virtualized test host, expose nested KVM to the host VM and give the Ephemera service access to `/dev/kvm`. Debian and Red Hat Enterprise Linux have yet to be validated as runner hosts.
 
 Install the [image build tools](#runner-images-and-readiness) for your architecture before enabling job execution. If the latest release has no archive for your architecture, [install a candidate from source](#install-a-candidate-from-source).
 
@@ -261,8 +266,10 @@ tracks validation before those defaults can be migrated.
 
 | Guest image | Architecture | Base image and backend |
 | --- | --- | --- |
-| Ubuntu 24.04 (`ubuntu-24.04`, `ubuntu-latest` in the setup catalog) | AMD64 | Ubuntu cloud image, QEMU/KVM on a matching Linux host |
+| Ubuntu 24.04 (`ubuntu-24.04`) | AMD64 | Ubuntu cloud image, QEMU/KVM on a matching Linux host |
 | Ubuntu 24.04 (`ubuntu-24.04-arm`) | ARM64 | Ubuntu cloud image, QEMU/KVM on a matching Linux host |
+| Ubuntu 26.04 (`ubuntu-26.04`, `ubuntu-latest`) | AMD64 | Ubuntu cloud image, QEMU/KVM on a matching Linux host |
+| Ubuntu 26.04 (`ubuntu-26.04-arm`) | ARM64 | Ubuntu cloud image, QEMU/KVM on a matching Linux host |
 | macOS Tahoe | ARM64 | Digest-pinned Cirrus Labs Tart image, Tart on Apple Silicon |
 | Windows | AMD64 planned | QEMU on Linux |
 
@@ -281,7 +288,7 @@ sudo apt install qemu-system-arm qemu-efi-aarch64 qemu-utils guestfs-tools cloud
 
 After installation, run `sudo ephe image prepare` to build or verify the selected image as the service account. If a previous version created a root-owned default cache, run `sudo ephe image migrate-cache` to drain, repair ownership, and resume the service. Linux caches validated disks under `/var/lib/ephemera/image` and uses copy-on-write overlays for jobs. See [VM resources and storage](#vm-resources-and-storage) to configure guest disk size. Tart execution prepares a local base with a verified runner before activation, and job VMs clone that base. To change source pins, update `image.ubuntu.amd64` or `image.ubuntu.arm64` in the [example configuration](configs/ephemera.example.yaml). If libguestfs stalls on a nested host, try `LIBGUESTFS_BACKEND_SETTINGS=force_tcg` for image preparation. Job execution still requires KVM.
 
-The Linux setup wizard maps the Ubuntu 24.04 catalog entries above to Ephemera's recipes. Use the [official image catalog](https://github.com/actions/runner-images#available-images) to look up tools preinstalled in GitHub's hosted images.
+The setup catalog maps the Ubuntu labels above to Ephemera's base builds. Set `vm.image: ubuntu-26.04` and `vm.arch: amd64` or `arm64` to select 26.04 in a configuration file. The `ubuntu` image tag continues to select 24.04. Each release uses its own automatic update entries and rollback state. The 26.04 base build uses Canonical's cloud image and GitHub's Runner package. The full GitHub provisioning recipe is tracked separately below. See the [official image catalog](https://github.com/actions/runner-images#available-images) for GitHub's hosted tool inventory.
 
 ## Upgrades and unattended installation
 
@@ -349,7 +356,7 @@ Dispatch the [dedicated Scale Set acceptance workflow](.github/workflows/executi
 4. Exercise a transient cleanup failure. Confirm the instance keeps its slot until cleanup succeeds.
 5. Confirm the base image is unchanged and GitHub has no stale runner registrations.
 
-Record the candidate commit, daemon version, Scale Set label, and workflow run for each platform. GitHub Actions runs builds and installation checks in the CI workflow. Ubuntu VM acceptance runs independently and does not gate releases. The Release workflow starts after successful CI on the same main commit and verifies the packaged and public assets. To retry an existing tag, use the Release workflow’s `retry_tag` input on main.
+Record the candidate commit, daemon version, Scale Set label, and workflow run for each platform. GitHub Actions runs builds and installation checks in the CI workflow. Ubuntu VM acceptance runs independently on pushes and pull requests. The release workflow also calls it before publishing. The Release workflow starts after successful CI on the same main commit and verifies the packaged and public assets. To retry an existing tag, use the Release workflow’s `retry_tag` input on main.
 
 For a disposable Linux installer smoke test, use `make vm-test DEBIAN_IMAGE=... DEBIAN_SHA512=...` with a versioned Debian genericcloud AMD64 QCOW2 and its SHA-512. `make vm-debug` retains the test VM and prints its SSH command.
 
@@ -364,11 +371,13 @@ For a disposable Linux installer smoke test, use `make vm-test DEBIAN_IMAGE=... 
 
 ### Live acceptance
 
-- [ ] Run jobs on a dedicated GitHub Scale Set with Ubuntu 24.04 QEMU/KVM guests on AMD64 and ARM64
+- [ ] Validate installation, runner image preparation, `ephe doctor`, and a real GitHub Actions job on an Ubuntu Server 26.04 LTS AMD64 host with nested KVM.
+- [ ] Run jobs on a dedicated GitHub Scale Set with Ubuntu 24.04 and 26.04 QEMU/KVM guests on AMD64 and ARM64
 - [ ] Run jobs and verify crash recovery on a dedicated GitHub Scale Set with macOS ARM64 Tart guests
 
 ### Planned
 
+- [ ] Build and validate Ubuntu 26.04 job images from the official GitHub runner image recipe on AMD64 and ARM64.
 - [ ] Windows AMD64 guest image preparation and boot verification on Linux
 - [ ] Remote host agents and multi-host scheduling
 - [ ] Runner pools

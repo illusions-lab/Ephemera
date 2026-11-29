@@ -27,9 +27,9 @@ type upstreamImage struct {
 
 // Keep the catalog snapshot aligned with actions/runner-images#available-image.
 var upstreamImages = []upstreamImage{
-	{"ubuntu-26.04", "amd64", []string{"ubuntu-26.04"}},
+	{"ubuntu-26.04", "amd64", []string{"ubuntu-26.04", "ubuntu-latest"}},
 	{"ubuntu-26.04-arm", "arm64", []string{"ubuntu-26.04-arm"}},
-	{"ubuntu-24.04", "amd64", []string{"ubuntu-24.04", "ubuntu-latest"}},
+	{"ubuntu-24.04", "amd64", []string{"ubuntu-24.04"}},
 	{"ubuntu-24.04-arm", "arm64", []string{"ubuntu-24.04-arm"}},
 	{"ubuntu-22.04", "amd64", []string{"ubuntu-22.04"}},
 	{"ubuntu-22.04-arm", "arm64", []string{"ubuntu-22.04-arm"}},
@@ -67,23 +67,22 @@ func prepareFromCatalog(path string) error {
 		if err != nil {
 			return err
 		}
-		if entry.profile != "ubuntu-24.04" && entry.profile != "ubuntu-24.04-arm" {
+		if !entry.available() {
 			return fmt.Errorf("%s (%s): %s", entry.profile, entry.arch, entry.requirements())
 		}
 		selected.VM.Image, selected.VM.Arch, selected.VM.Profile = "ubuntu", entry.arch, "ubuntu-24.04"
-		source, err := image.DefaultSource(image.Platform{Tag: selected.VM.Image, Arch: selected.VM.Arch})
-		if err != nil {
-			return err
+		if strings.TrimSuffix(entry.profile, "-arm") == image.Ubuntu2604 {
+			selected.VM.Image, selected.VM.Profile = image.Ubuntu2604, ""
 		}
-		selected.ImageSources = maps.Clone(cfg.ImageSources)
-		if selected.ImageSources == nil {
-			selected.ImageSources = make(map[string]map[string]image.Source)
+		tag := selected.VM.Image
+		if _, exists := cfg.ImageSources[tag][entry.arch]; exists {
+			selected.ImageSources = maps.Clone(cfg.ImageSources)
+			selected.ImageSources[tag] = maps.Clone(cfg.ImageSources[tag])
+			delete(selected.ImageSources[tag], entry.arch)
+			if len(selected.ImageSources[tag]) == 0 {
+				delete(selected.ImageSources, tag)
+			}
 		}
-		selected.ImageSources["ubuntu"] = maps.Clone(cfg.ImageSources["ubuntu"])
-		if selected.ImageSources["ubuntu"] == nil {
-			selected.ImageSources["ubuntu"] = make(map[string]image.Source)
-		}
-		selected.ImageSources["ubuntu"][entry.arch] = source
 	} else {
 		selected.VM.Profile = ""
 		if err := choosePreset(&selected); err != nil {
@@ -124,7 +123,7 @@ func prepareFromCatalog(path string) error {
 
 func choosePreset(cfg *config.Config) error {
 	if err := huh.NewSelect[string]().Title("Operating system").Options(
-		huh.NewOption("Ubuntu", "ubuntu"), huh.NewOption("Windows", "windows"),
+		huh.NewOption("Ubuntu 24.04", "ubuntu"), huh.NewOption("Ubuntu 26.04", image.Ubuntu2604), huh.NewOption("Windows", "windows"),
 	).Value(&cfg.VM.Image).Run(); err != nil {
 		return err
 	}
@@ -137,7 +136,7 @@ func selectUpstreamImage() (upstreamImage, error) {
 	var options []huh.Option[int]
 	for i, image := range upstreamImages {
 		status := "recipe pending"
-		if image.profile == "ubuntu-24.04" || image.profile == "ubuntu-24.04-arm" {
+		if image.available() {
 			status = "Ubuntu base build"
 		} else if image.profile == "macos-14" {
 			status = "retired on GitHub Actions"
@@ -149,6 +148,15 @@ func selectUpstreamImage() (upstreamImage, error) {
 	var choice int
 	err := huh.NewSelect[int]().Title("GitHub runner image").Options(options...).Height(12).Value(&choice).Run()
 	return upstreamImages[choice], err
+}
+
+func (entry upstreamImage) available() bool {
+	switch strings.TrimSuffix(entry.profile, "-arm") {
+	case "ubuntu-24.04", image.Ubuntu2604:
+		return true
+	default:
+		return false
+	}
 }
 
 func (image upstreamImage) requirements() string {

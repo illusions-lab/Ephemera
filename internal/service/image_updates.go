@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -18,12 +19,12 @@ import (
 
 	"github.com/illusions-lab/Ephemera/internal/backend"
 	"github.com/illusions-lab/Ephemera/internal/config"
+	"github.com/illusions-lab/Ephemera/internal/image"
 	"github.com/illusions-lab/Ephemera/internal/imagechannel"
 	"github.com/illusions-lab/Ephemera/internal/status"
 	"github.com/illusions-lab/Ephemera/internal/version"
 	"github.com/illusions-lab/Ephemera/internal/vm"
 	"golang.org/x/sys/unix"
-	"regexp"
 )
 
 type preparedImage struct {
@@ -67,19 +68,30 @@ type imageUpdates struct {
 }
 
 func newImageUpdates(cfg config.Config, root string, selection backend.Selection, logger *slog.Logger, build backend.ImageBuilder, channelFile string, managedBaseline ...string) *imageUpdates {
+	platform := runtime.GOOS + "/" + runtime.GOARCH
+	stateFile := "state.json"
 	custom := cfg.VM.Backend == "tart" && cfg.VM.ImageRef != config.MacDefaults().VM.ImageRef
+	if custom {
+		stateFile = "custom-state.json"
+	}
 	if cfg.VM.Backend == "qemu" {
 		_, override := cfg.ImageSources[cfg.VM.Image][cfg.VM.Arch]
-		custom = cfg.VM.Image != "ubuntu" || override
+		custom = !(image.Platform{Tag: cfg.VM.Image}).IsUbuntu() || override
+		if cfg.VM.Image == image.Ubuntu2604 {
+			platform = "linux/" + image.Ubuntu2604 + "/" + cfg.VM.Arch
+			stateFile = image.Ubuntu2604 + "-" + cfg.VM.Arch + "-state.json"
+			if override {
+				stateFile = "custom-" + stateFile
+			}
+		} else if custom {
+			stateFile = "custom-state.json"
+		}
 	}
-	platform := runtime.GOOS + "/" + runtime.GOARCH
-	u := &imageUpdates{channelFile: channelFile, path: filepath.Join(root, "image-channel", "state.json"), platform: platform, logger: logger,
+	u := &imageUpdates{channelFile: channelFile, path: filepath.Join(root, "image-channel", stateFile), platform: platform, logger: logger,
 		enabled: !custom && cfg.Runner.ImageAutoUpdate != nil && *cfg.Runner.ImageAutoUpdate, rebuild: selection.PrepareImage, cacheMax: uint64(cfg.VM.CacheMaxGiB) * gib, extraRetained: cfg.VM.ExtraRetainedImages, pruneOnPressure: cfg.VM.PruneOnDiskPressure}
 	if localName, ok := strings.CutPrefix(cfg.VM.ImageRef, "local:"); ok && cfg.VM.Backend == "tart" {
 		// Keep the local recipe separate from rollback records of previously used sources.
 		u.path = filepath.Join(root, "image-channel", localName+"-state.json")
-	} else if custom {
-		u.path = filepath.Join(root, "image-channel", "custom-state.json")
 	}
 	managedCache := filepath.Join(root, "image-channel", "cache")
 	if cfg.VM.ImageCacheDir != "" {
@@ -93,12 +105,12 @@ func newImageUpdates(cfg config.Config, root string, selection backend.Selection
 		u.checkSource = tart.CheckImage
 		u.imagePath = func(id string) string { return filepath.Join(tart.StoragePath(), "vms", id) }
 	} else {
-		keyedDirectory := regexp.MustCompile(`^ubuntu-(amd64|arm64)-[a-f0-9]{64}(\.repair-[0-9]+)?$`)
+		keyedDirectory := regexp.MustCompile(`^` + regexp.QuoteMeta(cfg.VM.Image) + `-(amd64|arm64)-[a-f0-9]{64}(\.repair-[0-9]+)?$`)
 		u.managed = func(id string) bool {
 			dir := filepath.Dir(id)
 			cache := filepath.Dir(dir)
 			owned := cache == managedCache || !custom && slices.Contains(managedBaseline, cache)
-			return owned && filepath.Base(id) == "image.qcow2" && keyedDirectory.MatchString(filepath.Base(dir))
+			return (image.Platform{Tag: cfg.VM.Image}).IsUbuntu() && owned && filepath.Base(id) == "image.qcow2" && keyedDirectory.MatchString(filepath.Base(dir))
 		}
 		u.imagePath = filepath.Dir
 		u.prune = func(_ context.Context, id string) error {

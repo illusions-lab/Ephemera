@@ -2,6 +2,7 @@
 set -euo pipefail
 
 candidate=$1
+image=${2:-ubuntu}
 : "${EPHE_IMAGE_TEST_CONFIG:?dedicated host must provide a test config}"
 : "${EPHE_IMAGE_TEST_KEY:?dedicated host must provide a test key}"
 : "${EPHE_IMAGE_TEST_CACHE:?dedicated host must provide an image cache}"
@@ -60,7 +61,29 @@ export PATH="$work/bin:$PATH"
 go build -o "$work/ephemerad" -ldflags "-X github.com/illusions-lab/Ephemera/internal/version.Version=$IMAGE_MIN_VERSION" ./cmd/ephemerad
 go build -o "$work/ephemera" ./cmd/ephemera
 printf '{"schema":1,"images":{}}\n' > "$work/channel.json"
-"$work/ephemerad" --create --config "$EPHE_IMAGE_TEST_CONFIG" --github-app-key "$EPHE_IMAGE_TEST_KEY" \
+config=$EPHE_IMAGE_TEST_CONFIG
+platform="$GUEST_OS/$GUEST_ARCH"
+guest_release=
+if [[ "$GUEST_OS" == macos ]]; then
+  platform="darwin/$GUEST_ARCH"
+else
+  case "$image" in
+    ubuntu) guest_release=24.04 ;;
+    ubuntu-26.04)
+      guest_release=26.04
+      platform="linux/$image/$GUEST_ARCH"
+      ;;
+    *) exit 1 ;;
+  esac
+  config="$work/config.yaml"
+  awk -v image="$image" '
+    /^[^[:space:]#]/ { vm = ($0 ~ /^vm:[[:space:]]*$/) }
+    vm && /^  image:/ { $0 = "  image: " image }
+    vm && /^  profile:/ { next }
+    { print }
+  ' "$EPHE_IMAGE_TEST_CONFIG" > "$config"
+fi
+"$work/ephemerad" --create --config "$config" --github-app-key "$EPHE_IMAGE_TEST_KEY" \
   --image-cache "$EPHE_IMAGE_TEST_CACHE" --state-dir "$work/state" --status-socket "$work/state/status.sock" \
   --image-channel-file "$work/channel.json" >"$work/daemon.log" 2>&1 &
 pid=$!
@@ -81,10 +104,12 @@ job_running() { status_json | jq -e '.instances.running >= 1' >/dev/null; }
 all_clean() { status_json | jq -e '.instances == {starting:0,waiting:0,running:0,reclaiming:0}' >/dev/null; }
 
 dispatch() {
-  local run_key=$1 hold=$2
+  local run_key=$1-$image hold=$2
+  local guest_version=()
+  if [[ -n "$guest_release" ]]; then guest_version=(-f "ubuntu_release=$guest_release"); fi
   gh workflow run execution-acceptance.yml --ref "$GITHUB_REF_NAME" \
     -f correlation="$run_key" -f scale_set="$EPHE_IMAGE_TEST_SCALE_SET" \
-    -f guest_os="$GUEST_OS" -f arch="$GUEST_ARCH" -f hold_seconds="$hold"
+    -f guest_os="$GUEST_OS" -f arch="$GUEST_ARCH" -f hold_seconds="$hold" ${guest_version[@]+"${guest_version[@]}"}
   local deadline=$((SECONDS + 90)) run=
   until [[ -n "$run" ]]; do
     run=$(gh run list --workflow execution-acceptance.yml --event workflow_dispatch \
@@ -96,8 +121,6 @@ dispatch() {
 }
 
 wait_for 2400 ready
-platform="$GUEST_OS/$GUEST_ARCH"
-[[ "$GUEST_OS" != macos ]] || platform="darwin/$GUEST_ARCH"
 revision=$(jq -er --arg platform "$platform" '.images[$platform].revision' "$candidate")
 
 # Prepare the candidate while the baseline daemon stays available. Run the baseline

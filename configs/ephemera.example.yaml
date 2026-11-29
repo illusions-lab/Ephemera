@@ -24,7 +24,7 @@ runner:
 
 vm:
   backend: qemu
-  image: ubuntu
+  image: ubuntu  # Ubuntu 24.04. Use ubuntu-26.04 for Ubuntu 26.04.
   arch: amd64
   vcpus: 2
   memory_mib: 4096

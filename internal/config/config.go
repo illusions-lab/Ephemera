@@ -170,7 +170,7 @@ func (cfg Config) Validate() error {
 		return errors.New("runner.max_concurrent must be between 1 and 2147483647")
 	case cfg.Runner.StartupTimeout <= 0 || cfg.Runner.IdleTimeout <= 0:
 		return errors.New("runner.startup_timeout and runner.idle_timeout must be positive")
-	case cfg.VM.Backend == "qemu" && cfg.Runner.Execute && (cfg.VM.Image != "ubuntu" || (cfg.VM.Arch != "amd64" && cfg.VM.Arch != "arm64")):
+	case cfg.VM.Backend == "qemu" && cfg.Runner.Execute && (!(image.Platform{Tag: cfg.VM.Image}).IsUbuntu() || (cfg.VM.Arch != "amd64" && cfg.VM.Arch != "arm64")):
 		return errors.New("execution requires an Ubuntu amd64 or arm64 guest")
 	case cfg.VM.Backend != "qemu" && cfg.VM.Backend != "tart":
 		return errors.New("vm.backend must be qemu or tart")
@@ -200,7 +200,7 @@ func (cfg Config) Validate() error {
 	if err := ValidateScope(cfg.GitHub.ScopeURL); err != nil {
 		return fmt.Errorf("github.scope_url: %w", err)
 	}
-	if cfg.VM.Backend == "qemu" && (cfg.VM.Arch != "" || cfg.VM.Image == "ubuntu" || cfg.VM.Image == "windows" || len(cfg.ImageSources) > 0) {
+	if cfg.VM.Backend == "qemu" && (cfg.VM.Arch != "" || cfg.VM.Image == "ubuntu" || cfg.VM.Image == image.Ubuntu2604 || cfg.VM.Image == "windows" || len(cfg.ImageSources) > 0) {
 		if err := (image.Platform{Tag: cfg.VM.Image, Arch: cfg.VM.Arch}).Validate(); err != nil {
 			return fmt.Errorf("vm.image / vm.arch: %w", err)
 		}

@@ -292,8 +292,8 @@ func editVM(cfg *config.Config) error {
 
 func editImageSource(cfg *config.Config) error {
 	platform := image.Platform{Tag: "ubuntu", Arch: "amd64"}
-	platforms := make([]huh.Option[image.Platform], 0, 4)
-	for _, tag := range []string{"ubuntu", "windows"} {
+	platforms := make([]huh.Option[image.Platform], 0, 6)
+	for _, tag := range []string{"ubuntu", image.Ubuntu2604, "windows"} {
 		for _, arch := range []string{"amd64", "arm64"} {
 			p := image.Platform{Tag: tag, Arch: arch}
 			label := p.String()

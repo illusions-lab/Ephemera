@@ -1,5 +1,8 @@
 self-hosted-runner:
   labels:
+    # GitHub-hosted labels introduced after the bundled actionlint label list.
+    - ubuntu-26.04
+    - ubuntu-26.04-arm
     - ephemera-image-linux-amd64
     - ephemera-image-linux-arm64
     - ephemera-image-macos-arm64

@@ -41,12 +41,16 @@ func (r Recipe) Validate(platform, version string) error {
 		return errors.New("invalid or incompatible image revision")
 	}
 	switch platform {
-	case "linux/amd64", "linux/arm64":
+	case "linux/amd64", "linux/arm64", "linux/ubuntu-26.04/amd64", "linux/ubuntu-26.04/arm64":
 		if r.Ubuntu == nil || r.TartRef != "" || r.RunnerVersion != "" || r.RunnerSHA256 != "" || r.Ubuntu.Snapshot == "" {
 			return errors.New("invalid Ubuntu image recipe")
 		}
+		release, arch := "noble", strings.TrimPrefix(platform, "linux/")
+		if value, ok := strings.CutPrefix(arch, image.Ubuntu2604+"/"); ok {
+			release, arch = "resolute", value
+		}
 		u, err := url.Parse(r.Ubuntu.BaseURL)
-		if err != nil || u.Host != "cloud-images.ubuntu.com" || !strings.HasPrefix(u.Path, "/releases/noble/") || !strings.HasSuffix(u.Path, "-"+strings.TrimPrefix(platform, "linux/")+".img") {
+		if err != nil || u.Host != "cloud-images.ubuntu.com" || !strings.HasPrefix(u.Path, "/releases/"+release+"/") || !strings.HasSuffix(u.Path, "-"+arch+".img") {
 			return errors.New("unrecognized Ubuntu base image")
 		}
 		return r.Ubuntu.Validate()

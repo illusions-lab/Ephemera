@@ -14,7 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var legacyCacheKey = regexp.MustCompile(`^ubuntu-(amd64|arm64)-[0-9a-f]{64}$`)
+var legacyCacheKey = regexp.MustCompile(`^ubuntu(-26\.04)?-(amd64|arm64)-[0-9a-f]{64}$`)
 
 // MigrateCacheOwnership repairs baseline cache entries with the service stopped.
 func MigrateCacheOwnership(ctx context.Context, path string, uid, gid int) error {

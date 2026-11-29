@@ -13,7 +13,7 @@ concurrency:
 jobs:
   discover:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: image-candidates
     outputs:
       changed: ${{ steps.discover.outputs.changed }}
@@ -49,7 +49,7 @@ jobs:
           - { os: macos, arch: arm64, host: ephemera-image-macos-arm64 }
     runs-on: [self-hosted, '${{ matrix.host }}']
     environment: image-acceptance
-    timeout-minutes: 125
+    timeout-minutes: 250
     permissions:
       contents: read
       actions: write
@@ -69,13 +69,17 @@ jobs:
           IMAGE_MIN_VERSION: ${{ vars.IMAGE_MIN_VERSION }}
           GUEST_OS: ${{ matrix.os }}
           GUEST_ARCH: ${{ matrix.arch }}
-        run: bash scripts/ci-image-channel-test.sh stable.json
+        run: |
+          bash scripts/ci-image-channel-test.sh stable.json
+          if [[ "$GUEST_OS" == linux ]]; then
+            bash scripts/ci-image-channel-test.sh stable.json ubuntu-26.04
+          fi
 
   publish:
     needs: [discover, acceptance]
     if: needs.discover.outputs.changed == 'true' && needs.acceptance.result == 'success'
     environment: image-publish
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
     steps:

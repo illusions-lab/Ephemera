@@ -2,6 +2,7 @@
 # Use only on a disposable runner.
 set -euo pipefail
 bundle=$(realpath "$1")
+image=${2:-ubuntu}
 work=$(mktemp -d)
 cleanup() {
   status=$?
@@ -16,7 +17,8 @@ cleanup() {
 trap cleanup EXIT
 
 arch=$(dpkg --print-architecture)
-awk -v arch="$arch" '
+awk -v arch="$arch" -v image="$image" '
+  /^  image: / { $0 = "  image: " image }
   /^  arch: / { $0 = "  arch: " arch }
   /^  scale_set_name: / { $0 = "  scale_set_name: ephemera-ubuntu-" arch }
   { print }
@@ -28,6 +30,12 @@ test -n "$disk"
 sudo qemu-img info --output=json "$disk" | python3 -c \
   'import json, sys; assert json.load(sys.stdin)["virtual-size"] == 16 * 2**30'
 guestfish_cmd=(sudo env LIBGUESTFS_BACKEND=direct guestfish --ro --format=qcow2 -a "$disk")
+case "$image" in
+  ubuntu) expected_release=24.04 ;;
+  ubuntu-26.04) expected_release=26.04 ;;
+  *) exit 1 ;;
+esac
+"${guestfish_cmd[@]}" -i cat /etc/os-release | grep -Fx "VERSION_ID=\"$expected_release\""
 root_partition=$("${guestfish_cmd[@]}" run : inspect-os)
 [[ "$root_partition" =~ ^/dev/sda[0-9]+$ ]]
 root_size=$("${guestfish_cmd[@]}" run : blockdev-getsize64 "$root_partition")

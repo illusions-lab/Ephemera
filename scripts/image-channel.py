@@ -13,7 +13,7 @@ import urllib.request
 from pathlib import Path
 
 STABLE = "https://api.github.com/repos/illusions-lab/Ephemera/contents/stable.json?ref=image-channel"
-UBUNTU = "https://cloud-images.ubuntu.com/releases/noble"
+UBUNTU = "https://cloud-images.ubuntu.com/releases"
 API = "https://api.github.com"
 OCI = "ghcr.io/cirruslabs/macos-tahoe-base"
 
@@ -21,6 +21,24 @@ OCI = "ghcr.io/cirruslabs/macos-tahoe-base"
 def fetch(url, headers=None):
     with urllib.request.urlopen(urllib.request.Request(url, headers=headers or {}), timeout=30) as response:
         return response.read(), response.headers
+
+
+def ubuntu_release(codename):
+    release_root = f"{UBUNTU}/{codename}"
+    page = fetch(release_root + "/")[0].decode()
+    latest = max(re.findall(r'href="(release-\d{8})/"', page))
+    base = f"{release_root}/{latest}"
+    with tempfile.TemporaryDirectory() as temporary:
+        directory = Path(temporary)
+        sums = directory / "SHA256SUMS"
+        signature = directory / "SHA256SUMS.gpg"
+        sums.write_bytes(fetch(base + "/SHA256SUMS")[0])
+        signature.write_bytes(fetch(base + "/SHA256SUMS.gpg")[0])
+        subprocess.run(["gpgv", "--keyring", "/usr/share/keyrings/ubuntu-cloudimage-keyring.gpg",
+                        str(signature), str(sums)], check=True)
+        sha = {name.lstrip("*"): digest for digest, name in
+               (line.split() for line in sums.read_text().splitlines() if line.strip())}
+    return base, sha
 
 
 def main():
@@ -45,29 +63,18 @@ def main():
             raise ValueError(f"missing Runner asset digest for {platform}")
         return digest.removeprefix("sha256:")
 
-    page = fetch(UBUNTU + "/")[0].decode()
-    latest = max(re.findall(r'href="(release-\d{8})/"', page))
-    base = f"{UBUNTU}/{latest}"
-    with tempfile.TemporaryDirectory() as temporary:
-        directory = Path(temporary)
-        sums = directory / "SHA256SUMS"
-        signature = directory / "SHA256SUMS.gpg"
-        sums.write_bytes(fetch(base + "/SHA256SUMS")[0])
-        signature.write_bytes(fetch(base + "/SHA256SUMS.gpg")[0])
-        subprocess.run(["gpgv", "--keyring", "/usr/share/keyrings/ubuntu-cloudimage-keyring.gpg",
-                        str(signature), str(sums)], check=True)
-        sha = dict((name.lstrip("*"), digest) for digest, name in
-                   (line.split() for line in sums.read_text().splitlines() if line.strip()))
-
     minimum = os.environ["IMAGE_MIN_VERSION"]
     images = {}
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT000000Z")
-    for arch, runner_arch in (("amd64", "x64"), ("arm64", "arm64")):
-        filename = f"ubuntu-24.04-server-cloudimg-{arch}.img"
-        images[f"linux/{arch}"] = {"min_version": minimum, "ubuntu": {
-            "BaseURL": f"{base}/{filename}", "BaseSHA256": sha[filename],
-            "RunnerVersion": runner_version, "RunnerSHA256": runner_sha("linux-" + runner_arch),
-        }}
+    for version, codename, channel in (("24.04", "noble", "linux"),
+                                       ("26.04", "resolute", "linux/ubuntu-26.04")):
+        base, sha = ubuntu_release(codename)
+        for arch, runner_arch in (("amd64", "x64"), ("arm64", "arm64")):
+            filename = f"ubuntu-{version}-server-cloudimg-{arch}.img"
+            images[f"{channel}/{arch}"] = {"min_version": minimum, "ubuntu": {
+                "BaseURL": f"{base}/{filename}", "BaseSHA256": sha[filename],
+                "RunnerVersion": runner_version, "RunnerSHA256": runner_sha("linux-" + runner_arch),
+            }}
     oci_path = OCI.removeprefix("ghcr.io/")
     auth = json.loads(fetch(f"https://ghcr.io/token?scope=repository:{oci_path}:pull")[0])
     manifest_bytes, headers = fetch(f"https://ghcr.io/v2/{oci_path}/manifests/latest", {
