@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 )
@@ -35,6 +36,12 @@ func MigrateCacheOwnership(ctx context.Context, path string, uid, gid int) error
 		key, _, repair := strings.Cut(name, ".repair-")
 		if !repair {
 			key = strings.TrimSuffix(strings.TrimSuffix(name, ".lock"), ".active")
+		}
+		if name == "downloads" {
+			if err := migrateDownloads(ctx, root, uid, gid); err != nil {
+				return err
+			}
+			continue
 		}
 		if name == "channel" {
 			continue
@@ -129,6 +136,66 @@ func migrateEntry(ctx context.Context, file *os.File, root, name string, uid, gi
 	}
 	if digest != record.SHA256 {
 		return fmt.Errorf("cached image SHA-256 mismatch in %s", name)
+	}
+	return file.Chown(uid, gid)
+}
+
+func migrateDownloads(ctx context.Context, root *os.File, uid, gid int) error {
+	dir, err := openCacheEntry(int(root.Fd()), "downloads", true)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	info, err := dir.Stat()
+	if err != nil {
+		return err
+	}
+	var parent unix.Stat_t
+	if err := unix.Fstat(int(root.Fd()), &parent); err != nil {
+		return err
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	if uint64(st.Dev) != uint64(parent.Dev) || (st.Uid != 0 && st.Uid != uint32(uid)) {
+		return errors.New("unexpected mount or owner of image downloads directory")
+	}
+	entries, err := dir.ReadDir(-1)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if !validSHA256(name) {
+			return fmt.Errorf("unrecognized download %s", name)
+		}
+		if err := migrateDownload(ctx, dir, name, uid, gid, parent.Dev); err != nil {
+			return err
+		}
+	}
+	return dir.Chown(uid, gid)
+}
+
+func migrateDownload(ctx context.Context, dir *os.File, name string, uid, gid int, device uint64) error {
+	file, err := openCacheEntry(int(dir.Fd()), name, false)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	var st unix.Stat_t
+	if err := unix.Fstat(int(file.Fd()), &st); err != nil {
+		return err
+	}
+	if st.Dev != device || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Nlink != 1 || (st.Uid != 0 && st.Uid != uint32(uid)) {
+		return fmt.Errorf("unexpected download file %s", name)
+	}
+	if st.Uid == uint32(uid) {
+		return nil
+	}
+	digest, err := hashReader(ctx, file)
+	if err != nil {
+		return err
+	}
+	if digest != name {
+		return fmt.Errorf("cached download SHA-256 mismatch for %s", name)
 	}
 	return file.Chown(uid, gid)
 }

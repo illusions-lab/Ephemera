@@ -23,6 +23,14 @@ func TestMigrateLegacyCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	disk := []byte("test image")
+	downloads := filepath.Join(root, "downloads")
+	if err := os.Mkdir(downloads, 0700); err != nil {
+		t.Fatal(err)
+	}
+	download := filepath.Join(downloads, fmt.Sprintf("%x", sha256.Sum256(disk)))
+	if err := os.WriteFile(download, disk, 0600); err != nil {
+		t.Fatal(err)
+	}
 	for name, data := range map[string][]byte{
 		filepath.Join(dir, "image.qcow2"):   disk,
 		filepath.Join(dir, "manifest.json"): fmt.Appendf(nil, `{"sha256":"%x"}`, sha256.Sum256(disk)),
@@ -44,7 +52,7 @@ func TestMigrateLegacyCache(t *testing.T) {
 	if _, err := verifiedImage(ctx, dir); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{root, dir, filepath.Join(root, key+".lock")} {
+	for _, path := range []string{root, dir, downloads, download, filepath.Join(root, key+".lock")} {
 		info, err := os.Stat(path)
 		if err != nil {
 			t.Fatal(err)
