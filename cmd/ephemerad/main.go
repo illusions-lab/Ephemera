@@ -44,6 +44,7 @@ func run(args []string) error {
 	channelFile := flags.String("image-channel-file", "", "read approved image recipes from this local file instead of the stable channel")
 	logFile := flags.String("log-file", "", "write daemon logs to this rotating file")
 	create := flags.Bool("create", false, "create the configured Scale Set if absent")
+	linuxInstall := flags.Bool("linux-install", false, "use the installed Linux service transaction")
 	claim := flags.Bool("claim", false, "acquire jobs for a test Scale Set; this command does not launch runners")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -75,7 +76,7 @@ func run(args []string) error {
 		logger.Error("Recover interrupted activation", "error", err)
 		return err
 	}
-	err := service.Run(ctx, service.Options{ActivationID: *activationID, ImageChannelFile: *channelFile, ConfigPath: *path, CacheDir: *cacheDir, KeyPath: *keyPath, StatusSocket: *statusSocket, StateDir: *stateDir, Create: *create, Claim: *claim}, logger)
+	err := service.Run(ctx, service.Options{ActivationID: *activationID, ImageChannelFile: *channelFile, ConfigPath: *path, CacheDir: *cacheDir, KeyPath: *keyPath, StatusSocket: *statusSocket, StateDir: *stateDir, Create: *create, Claim: *claim, LinuxInstall: *linuxInstall}, logger)
 	if err != nil && *logFile != "" {
 		logger.Error("Daemon stopped", "error", err)
 	}

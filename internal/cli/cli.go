@@ -54,10 +54,14 @@ func Run(args []string) error {
 		return runPS(args[1:])
 	case args[0] == "status":
 		return runStatus(args[1:])
+	case args[0] == "--qemu-preflight":
+		return qemuPreflight(args[1:])
 	case args[0] == "doctor":
 		return runDoctor(args[1:])
 	case len(args) >= 1 && args[0] == "setup":
 		return runSetup(args[1:])
+	case len(args) >= 2 && args[0] == "image" && args[1] == "migrate-cache":
+		return migrateCache(args[2:])
 	case len(args) >= 2 && args[0] == "image" && args[1] == "prepare":
 		return prepareImage(args[2:])
 	case len(args) >= 2 && args[0] == "image" && args[1] == "check-host-xcode":

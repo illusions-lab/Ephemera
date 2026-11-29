@@ -106,6 +106,21 @@ func TestDoctorChecks(t *testing.T) {
 			want: []string{"[WARN] KVM", "fall back to software emulation"},
 		},
 		{
+			name: "execution requires service account preflight", failed: true,
+			change: func(c *doctorChecks) {
+				load := c.loadConfig
+				c.loadConfig = func(path string) (config.Config, error) {
+					cfg, err := load(path)
+					cfg.Runner.Execute = true
+					return cfg, err
+				}
+				c.preflight = func(context.Context, config.Config) error {
+					return errors.New("cloud-localds is unavailable to the service")
+				}
+			},
+			want: []string{"[FAIL] QEMU execution", "cloud-localds is unavailable to the service"},
+		},
+		{
 			name: "disk full", failed: true,
 			change: func(c *doctorChecks) {
 				c.diskSpace = func(path string) (uint64, string, error) { return 0, path, nil }

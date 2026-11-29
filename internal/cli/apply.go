@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -238,9 +239,6 @@ func runLinuxConfigStep(args []string) error {
 		if err != nil || !ok {
 			return err
 		}
-		if err := applyScaleSetRouting(ctx, candidate.cfg, candidate.key); err != nil {
-			return err
-		}
 		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), candidate.data, 0644); err != nil {
 			return err
 		}
@@ -265,6 +263,39 @@ func runLinuxConfigStep(args []string) error {
 			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 			return cmd.Run()
 		})
+	case "plan-routing", "apply-routing", "restore-routing":
+		cfg, err := config.Load(filepath.Join(dir, "config.yaml"))
+		if err != nil {
+			return err
+		}
+		key, err := config.ReadKey(filepath.Join(dir, "github-app.pem"))
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		routing := runnerRouting(cfg, key)
+		path := filepath.Join(dir, "routing.json")
+		if args[0] == "plan-routing" {
+			change, err := orders.PlanRouting(ctx, routing)
+			if err != nil {
+				return err
+			}
+			data, err := json.Marshal(change)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(path, data, 0600)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var change orders.RoutingChange
+		if err := json.Unmarshal(data, &change); err != nil {
+			return err
+		}
+		return orders.ApplyRouting(ctx, routing, change, args[0] == "restore-routing")
 	case "verify":
 		expected, err := os.ReadFile(filepath.Join(dir, "digest"))
 		if err != nil {

@@ -34,7 +34,7 @@ func execute(ctx context.Context, cfg config.Config, github orders.Config, names
 	}
 	r := &reconciler{
 		backend: backend, registry: runners, store: store, template: template,
-		limit: github.MaxConcurrent, startupTimeout: cfg.Runner.StartupTimeout, idleTimeout: cfg.Runner.IdleTimeout,
+		intakePaused: github.IntakePaused, limit: github.MaxConcurrent, startupTimeout: cfg.Runner.StartupTimeout, idleTimeout: cfg.Runner.IdleTimeout,
 		logger: logger, events: make(chan runnerEvent), instances: make(map[string]*instanceState), report: report, reportRows: reportRows,
 	}
 	if len(updates) > 0 {
@@ -54,14 +54,14 @@ func execute(ctx context.Context, cfg config.Config, github orders.Config, names
 		defer closeControl()
 	}
 	github.BeginAcquire = func() (func(), bool) {
-		if ctx.Err() != nil || capacity.Load() == 0 || r.imageBlocked.Load() {
+		if ctx.Err() != nil || (github.IntakePaused != nil && github.IntakePaused()) || capacity.Load() == 0 || r.imageBlocked.Load() {
 			return nil, false
 		}
 		return r.gate.begin()
 	}
 	github.Capacity = func() int {
 		closed, _ := r.gate.state()
-		if closed || ctx.Err() != nil || listenCtx.Err() != nil {
+		if closed || (github.IntakePaused != nil && github.IntakePaused()) || ctx.Err() != nil || listenCtx.Err() != nil {
 			return 0
 		}
 		return int(capacity.Load())

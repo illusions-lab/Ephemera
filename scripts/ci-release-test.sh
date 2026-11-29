@@ -23,7 +23,7 @@ awk -v arch="$arch" '
   /^  memory_mib:/ { print "  disk_gib: 16" }
 ' configs/ephemera.example.yaml > "$work/config.yaml"
 disk=$(sudo env LIBGUESTFS_BACKEND=direct EPHEMERA_OFFLINE_BOOT_DEBUG=1 \
-  "$bundle/ephemera" image prepare --config "$work/config.yaml")
+  "$bundle/ephemera" image prepare --config "$work/config.yaml" --image-cache "$work/image")
 test -n "$disk"
 sudo qemu-img info --output=json "$disk" | python3 -c \
   'import json, sys; assert json.load(sys.stdin)["virtual-size"] == 16 * 2**30'
@@ -54,10 +54,27 @@ for _ in {1..20}; do
   if curl -s --cacert "$work/tls.pem" https://api.github.com/probe >/dev/null; then break; fi
   sleep 1
 done
-sudo bash "$bundle/install.sh" --bundle "$bundle" --non-interactive \
+sudo install -d -m 0700 /var/lib/ephemera
+sudo mv "$work/image" /var/lib/ephemera/image
+sudo env "SSL_CERT_FILE=$work/ca.pem" bash "$bundle/install.sh" --bundle "$bundle" --non-interactive \
   --config "$work/config.yaml" --github-app-key "$work/key.pem"
 systemctl is-active --quiet ephemera.service
 test "$(systemctl show -p StatusText --value ephemera.service)" = Healthy
+cache_dir="/var/lib/ephemera/image/$(basename "$(dirname "$disk")")"
+sudo chown root:root "$cache_dir" "$cache_dir.lock"
+sudo ephe image migrate-cache
+sudo ephe image migrate-cache
+test "$(sudo stat -c '%U' "$cache_dir.lock")" = ephemera
+inode=$(sudo stat -c '%i' "$cache_dir/image.qcow2")
+{ sudo ephe image prepare --config "$work/config.yaml"; } > "$work/prepare-first" &
+first_prepare=$!
+{ sudo ephe image prepare --config "$work/config.yaml"; } > "$work/prepare-second" &
+second_prepare=$!
+wait "$first_prepare"
+wait "$second_prepare"
+test "$(cat "$work/prepare-first")" = "$cache_dir/image.qcow2"
+cmp "$work/prepare-first" "$work/prepare-second"
+test "$(sudo stat -c '%i' "$cache_dir/image.qcow2")" = "$inode"
 draft=/etc/ephemera/config.yaml
 active=/etc/ephemera/active/config.yaml
 apply=(sudo env "SSL_CERT_FILE=$work/ca.pem" ephe config apply --yes)
@@ -77,7 +94,7 @@ if "${apply[@]}"; then
 fi
 test "$(systemctl show -p MainPID --value ephemera.service)" = "$service_pid"
 assert_config_state unknown
-sudo sed -i 's/max_concurrent: 0/max_concurrent: 3/' "$draft"
+sudo sed -i 's/max_concurrent: 0/max_concurrent: 3/; /scale_set_name:/a\  labels: [verified-route]' "$draft"
 sudo ephe service restart
 grep -q 'max_concurrent: 2' "$active"
 assert_config_state pending
@@ -87,7 +104,8 @@ assert_config_state applied
 
 # Fail candidate startup only. Rollback must restore a running service
 # with the committed settings and keep the pending edit.
-sudo sed -i 's/max_concurrent: 3/max_concurrent: 4/' "$draft"
+sudo sed -i 's/max_concurrent: 3/max_concurrent: 4/; s/verified-route/failed-candidate/' "$draft"
+patches=$(grep -c 'PATCH .*runnerscalesets' "$work/server.log" || true)
 sudo tee /etc/systemd/system/ephemera.service.d/fail-candidate.conf >/dev/null <<'UNIT'
 [Service]
 ExecStartPre=/bin/sh -c '! grep -q "max_concurrent: 4" /etc/ephemera/active/config.yaml'
@@ -100,6 +118,7 @@ fi
 systemctl is-active --quiet ephemera.service
 grep -q 'max_concurrent: 3' "$active"
 grep -q 'max_concurrent: 4' "$draft"
+test "$(grep -c 'PATCH .*runnerscalesets' "$work/server.log" || true)" = "$patches"
 assert_config_state pending
 sudo ephe service restart
 systemctl is-active --quiet ephemera.service

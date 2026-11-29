@@ -16,24 +16,26 @@ import (
 )
 
 type Config struct {
-	ScopeURL       string
-	ScaleSetName   string
-	RunnerGroup    string
-	Labels         []string
-	ReplaceLabels  bool
-	AppID          int64
-	InstallationID int64
-	PrivateKey     []byte
-	MaxConcurrent  int
-	Owner          string
-	Create         bool
-	Claim          bool
-	CheckImage     func() error
-	Capacity       func() int
-	Disconnected   func()
-	Polled         func()
-	Acquisitions   *Acquisitions
-	BeginAcquire   func() (func(), bool)
+	ScopeURL          string
+	ScaleSetName      string
+	RunnerGroup       string
+	Labels            []string
+	ReplaceLabels     bool
+	CreateMissingOnly bool
+	IntakePaused      func() bool
+	AppID             int64
+	InstallationID    int64
+	PrivateKey        []byte
+	MaxConcurrent     int
+	Owner             string
+	Create            bool
+	Claim             bool
+	CheckImage        func() error
+	Capacity          func() int
+	Disconnected      func()
+	Polled            func()
+	Acquisitions      *Acquisitions
+	BeginAcquire      func() (func(), bool)
 }
 
 // Update carries the latest demand and the lifecycle events in a single batch.
@@ -85,7 +87,7 @@ func Listen(ctx context.Context, cfg Config, logger *slog.Logger, handle func(co
 		return err
 	}
 	reportScaleSetLabels(logger, cfg, set)
-	if cfg.Create {
+	if cfg.Create && !cfg.CreateMissingOnly {
 		if err := verifyScaleSetLabels(cfg, set); err != nil {
 			return err
 		}
@@ -292,7 +294,7 @@ func findScaleSet(ctx context.Context, client scaleSets, cfg Config) (*scaleset.
 	if set == nil && !cfg.Create {
 		return nil, fmt.Errorf("Scale Set %q was not found in runner group %q; use --create to register it", name, cfg.RunnerGroup)
 	}
-	if set != nil && !cfg.Create {
+	if set != nil && (!cfg.Create || cfg.CreateMissingOnly) {
 		return set, nil
 	}
 	desired := append([]string{name}, cfg.Labels...)

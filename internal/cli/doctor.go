@@ -24,6 +24,7 @@ import (
 	"github.com/illusions-lab/Ephemera/internal/qemuplatform"
 	"github.com/illusions-lab/Ephemera/internal/service"
 	"github.com/illusions-lab/Ephemera/internal/status"
+	"github.com/illusions-lab/Ephemera/internal/vm"
 	"golang.org/x/sys/unix"
 )
 
@@ -39,6 +40,7 @@ type doctorChecks struct {
 	hostArch      string
 	lookPath      func(string) (string, error)
 	checkKVM      func() error
+	preflight     func(context.Context, config.Config) error
 	diskSpace     func(string) (uint64, string, error)
 }
 
@@ -77,7 +79,12 @@ func runDoctor(args []string) error {
 	err := diagnose(ctx, os.Stdout, doctorPaths{config: *path, key: *keyPath, cache: *cacheDir}, doctorChecks{
 		loadConfig: config.Load, readKey: config.ReadKey, probeScaleSet: orders.ProbeScaleSet,
 		checkImage: backend.CheckImage, hostArch: linuxHostArch(),
-		lookPath: exec.LookPath, checkKVM: checkKVM, diskSpace: availableDisk,
+		lookPath: exec.LookPath, checkKVM: checkKVM, preflight: func(ctx context.Context, cfg config.Config) error {
+			if os.Geteuid() == 0 {
+				return runAsServiceUser(ctx, "", "--qemu-preflight", cfg.VM.Arch)
+			}
+			return errors.New("run sudo ephe doctor to check QEMU as the ephemera service account")
+		}, diskSpace: availableDisk,
 	})
 	if err != nil {
 		return err
@@ -86,7 +93,16 @@ func runDoctor(args []string) error {
 	if err != nil || !cfg.Runner.Execute {
 		return err
 	}
-	current, _ := status.Read(ctx, host.StatusSocket())
+	current, statusErr := status.Read(ctx, host.StatusSocket())
+	if statusErr == nil && current.ConfigDigest != "" {
+		digest, err := config.Digest(cfg)
+		if err != nil {
+			return err
+		}
+		if digest != current.ConfigDigest {
+			fmt.Fprintln(os.Stdout, "[WARN] Active configuration differs from the checked configuration.")
+		}
+	}
 	return diagnoseCapacity(ctx, cfg, current, os.Stdout)
 }
 
@@ -177,7 +193,13 @@ func diagnose(ctx context.Context, output io.Writer, paths doctorPaths, checks d
 		if err := platform.CheckFirmware(); err != nil {
 			report("FAIL", "QEMU firmware", err.Error())
 		}
-		if err := checks.checkKVM(); err != nil {
+		if configErr == nil && cfg.Runner.Execute && checks.preflight != nil {
+			if err := checks.preflight(ctx, cfg); err != nil {
+				report("FAIL", "QEMU execution", err.Error())
+			} else {
+				report("OK", "QEMU execution", "Service account passed the KVM launch probe.")
+			}
+		} else if err := checks.checkKVM(); err != nil {
 			report("WARN", "KVM", fmt.Sprintf("%v. QEMU image verification can fall back to software emulation.", err))
 		} else {
 			report("OK", "KVM", "/dev/kvm is accessible.")
@@ -316,4 +338,15 @@ func reportDoctorCapacity(cfg config.Config, current status.Snapshot, digest str
 		}
 	}
 	return nil
+}
+
+func qemuPreflight(args []string) error {
+	if len(args) != 1 || args[0] != runtime.GOARCH {
+		return errors.New("QEMU execution guest must match the host architecture")
+	}
+	backend, err := vm.NewQEMU(vm.QEMUConfig{})
+	if err != nil {
+		return err
+	}
+	return backend.Check(context.Background())
 }

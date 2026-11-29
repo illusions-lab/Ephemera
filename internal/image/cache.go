@@ -267,6 +267,10 @@ func hashFile(ctx context.Context, path string) (string, error) {
 		return "", err
 	}
 	defer file.Close()
+	return hashReader(ctx, file)
+}
+
+func hashReader(ctx context.Context, file io.Reader) (string, error) {
 	hash := sha256.New()
 	buf := make([]byte, 256*1024)
 	for {

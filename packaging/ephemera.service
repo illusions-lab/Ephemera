@@ -12,7 +12,7 @@ SupplementaryGroups=kvm
 UMask=0077
 KillMode=mixed
 ExecCondition=+/opt/ephemera/recover-install --guard-start
-ExecStart=/usr/local/bin/ephemerad --create --config=/etc/ephemera/active/config.yaml --status-socket=/run/ephemera/status.sock
+ExecStart=/usr/local/bin/ephemerad --linux-install --config=/etc/ephemera/active/config.yaml --status-socket=/run/ephemera/status.sock
 StandardOutput=journal
 StandardError=journal
 RuntimeDirectory=ephemera

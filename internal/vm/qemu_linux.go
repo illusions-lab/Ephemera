@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
+	"time"
 
 	"github.com/illusions-lab/Ephemera/internal/image"
 	"github.com/illusions-lab/Ephemera/internal/qemuplatform"
@@ -35,7 +36,7 @@ func NewQEMU(cfg QEMUConfig) (Backend, error) {
 	return &qemu{QEMUConfig: cfg, platform: platform}, nil
 }
 
-func (q *qemu) Check(_ context.Context) error {
+func (q *qemu) Check(ctx context.Context) error {
 	if os.Geteuid() == 0 {
 		return errors.New("run QEMU execution under an unprivileged service account")
 	}
@@ -67,11 +68,33 @@ func (q *qemu) Check(_ context.Context) error {
 	}
 	kvm.Close()
 	fd, err := unix.PidfdOpen(os.Getpid(), 0)
-	if err == nil {
-		unix.Close(fd)
-		q.binary.Store(&binary)
+	if err != nil {
+		return fmt.Errorf("open pidfd: %w", err)
 	}
-	return err
+	unix.Close(fd)
+	dir, err := os.MkdirTemp("", "ephemera-kvm-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	boot, err := q.platform.BootArgs(dir, true)
+	if err != nil {
+		return err
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	args := []string{"-nodefaults", "-display", "none", "-serial", "none", "-monitor", "none", "-nic", "none", "-S", "-qmp", "stdio", "-m", "128", "-smp", "1"}
+	cmd := exec.CommandContext(probeCtx, binary, append(args, boot...)...)
+	cmd.Stdin = strings.NewReader("{\"execute\":\"qmp_capabilities\"}\n{\"execute\":\"quit\"}\n")
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("initialize QEMU/KVM: %w: %s", err, output)
+	}
+	if !bytes.Contains(output, []byte(`"return"`)) {
+		return fmt.Errorf("QEMU/KVM probe did not complete: %s", output)
+	}
+	q.binary.Store(&binary)
+	return nil
 }
 
 func (q *qemu) directory(i Instance) string {

@@ -6,7 +6,7 @@ usage() { printf '%s\n' 'Usage: sudo bash install.sh [--version TAG | --bundle D
 recovery_mode=
 apply_yes=false
 case "${1:-}" in
-  --recover|--recover-boot|--guard-start|--apply-config) recovery_mode=$1; shift;;
+  --recover|--recover-boot|--guard-start|--apply-config|--migrate-cache) recovery_mode=$1; shift;;
 esac
 version='' bundle='' config='' key='' mode=install
 non_interactive=false
@@ -74,7 +74,7 @@ if [[ -z "$recovery_mode" ]]; then show_current_version; fi
 mkdir -p /run/lock
 exec 9>/run/lock/ephemera-install.lock
 if ! flock -n 9; then
-  [[ "$recovery_mode" == --guard-start ]] && exit 0
+  [[ "$recovery_mode" == --guard-start || "$recovery_mode" == --recover ]] && exit 0
   die 'another Ephemera install is in progress'
 fi
 mkdir -p "$root/releases"
@@ -108,11 +108,19 @@ finish_transaction() {
   # Rename is the commit point and leaves a recoverable journal until then.
   sync -f /etc/systemd/system && mv -Tf "$txn" "$temp/finished-transaction" && sync -f "$root"
 }
+restore_routing() {
+  if [[ -f "$txn/routing-started" ]]; then
+    "$current/ephemera" config --apply-step restore-routing "$txn/routing" 9>&- || return
+    rm -f "$txn/routing-started"
+    sync -f "$txn"
+  fi
+}
 rollback() {
   [[ -d "$txn" ]] || return 0
   printf 'Restoring previous installation...\n' >&2
   if [[ -f "$txn/switching" ]]; then
-    systemctl stop ephemera.service 9>&- || return
+    if [[ -f "$unit" ]]; then systemctl stop ephemera.service 9>&- || return; fi
+    restore_routing || return
     if [[ -f "$txn/disable" ]]; then
       systemctl disable ephemera.service || return
     fi
@@ -142,6 +150,7 @@ if [[ "$recovery_mode" == --recover-boot ]]; then
     if [[ ! -f "$txn/unit" || -f "$txn/disable" ]]; then
       systemctl --no-block stop ephemera.service 9>&-
     fi
+    restore_routing || die 'boot recovery could not restore GitHub routing'
     restore_files || die 'boot recovery could not restore the previous installation'
     systemctl daemon-reload
     if [[ -f "$txn/active" ]]; then
@@ -216,6 +225,32 @@ publish_config() {
   sync -f /etc/ephemera
 }
 
+stage_routing() {
+  install -d -m 0700 "$txn/routing"
+  install -m 0600 "$1/config.yaml" "$1/github-app.pem" "$txn/routing/"
+  "$2" config --apply-step plan-routing "$txn/routing" 9>&-
+  chmod 0711 "$txn"
+  touch "$txn/hold-intake"
+  sync -f "$txn"
+}
+
+commit_routing() {
+  touch "$txn/routing-started"
+  sync -f "$txn"
+  run_config_step "$1" config --apply-step apply-routing "$txn/routing"
+}
+
+if [[ "$recovery_mode" == --migrate-cache ]]; then
+  begin_transaction release
+  if [[ -f "$txn/active" ]]; then
+    run_config_step "$current/ephemera" service stop
+  fi
+  run_config_step "$current/ephemera" image migrate-cache --stopped-service
+  if [[ -f "$txn/active" ]]; then systemctl start ephemera.service 9>&-; fi
+  finish_transaction
+  exit 0
+fi
+
 if [[ "$recovery_mode" == --apply-config ]]; then
   [[ -x "$current/ephemera" && -f "$unit" ]] || die 'install Ephemera before applying its configuration'
   install -d -m 0755 "$activations"
@@ -232,6 +267,7 @@ if [[ "$recovery_mode" == --apply-config ]]; then
   fi
   touch "$txn/switching"
   sync -f "$root"
+  stage_routing "$temp/config" "$current/ephemera"
   publish_config "$temp/config"
   if ! systemctl is-enabled --quiet ephemera.service; then
     touch "$txn/disable"
@@ -240,6 +276,7 @@ if [[ "$recovery_mode" == --apply-config ]]; then
   fi
   run_config_step systemctl start ephemera.service
   "$current/ephemera" config --apply-step verify "$temp/config" 9>&-
+  commit_routing "$current/ephemera"
   finish_transaction
   printf 'Configuration applied.\n'
   exit 0
@@ -347,6 +384,9 @@ getent group kvm >/dev/null || groupadd --system kvm
 if ! id ephemera >/dev/null 2>&1; then
   useradd --system --user-group --home-dir /var/lib/ephemera --shell /usr/sbin/nologin ephemera
 fi
+if [[ ! -e /var/lib/ephemera && ! -L /var/lib/ephemera ]]; then
+  install -d -m 0700 -o ephemera -g ephemera /var/lib/ephemera
+fi
 # Install the independent recovery entry before recording or changing the service.
 recovery_source=$0
 if [[ ! -f "$recovery_source" ]]; then recovery_source=$staged/install.sh; fi
@@ -357,6 +397,8 @@ cat > "$temp/recovery-boot-unit" <<'UNIT'
 Description=Restore Ephemera installation before daemon startup
 ConditionPathExists=/opt/ephemera/transaction
 Before=ephemera.service
+Wants=network-online.target
+After=network-online.target
 RequiresMountsFor=/opt/ephemera
 [Service]
 Type=oneshot
@@ -370,11 +412,25 @@ ln -sfn ../ephemera-recover-boot.service /etc/systemd/system/multi-user.target.w
 cat > "$temp/recovery-unit" <<'UNIT'
 [Unit]
 Description=Recover an interrupted Ephemera installation
+ConditionPathExists=/opt/ephemera/transaction
 [Service]
 Type=oneshot
 ExecStart=/opt/ephemera/recover-install --recover
 UNIT
 install -m 0644 "$temp/recovery-unit" /etc/systemd/system/ephemera-recover.service
+cat > "$temp/recovery-timer" <<'UNIT'
+[Unit]
+Description=Check for interrupted Ephemera configuration transactions
+[Timer]
+OnActiveSec=15s
+OnUnitInactiveSec=15s
+Unit=ephemera-recover.service
+[Install]
+WantedBy=timers.target
+UNIT
+install -m 0644 "$temp/recovery-timer" /etc/systemd/system/ephemera-recover.timer
+systemctl daemon-reload
+systemctl enable --now ephemera-recover.timer
 sync -f "$root"
 sync -f /etc/systemd/system
 transaction_type=release
@@ -391,6 +447,9 @@ if [[ "$transaction_type" == config ]]; then
   install -m 0644 "$destination" "$temp/config/config.yaml"
   install -m 0600 "$credential" "$temp/config/github-app.pem"
   "$staged/ephemera" config validate --config "$temp/config/config.yaml"
+  if grep -q -- "--linux-install" "$staged/ephemera.service"; then
+    stage_routing "$temp/config" "$staged/ephemera"
+  fi
   publish_config "$temp/config"
 fi
 atomic_link "$(readlink "$staged")" "$current"
@@ -420,5 +479,6 @@ fi
 if ! systemctl start ephemera.service 9>&- || ! systemctl is-active --quiet ephemera.service; then
   die 'service failed to become ready; previous installation restored'
 fi
+if [[ -f "$txn/hold-intake" ]]; then commit_routing "$current/ephemera"; fi
 finish_transaction; rm -f "$staged"
 printf 'Ephemera is active: %s\n' "$("$current/ephemera" version)"

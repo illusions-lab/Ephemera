@@ -83,7 +83,12 @@ func Load(path string) (Config, error) {
 		return cfg, err
 	}
 	defer file.Close()
-	decoder := yaml.NewDecoder(file)
+	return LoadReader(path, file)
+}
+
+func LoadReader(path string, reader io.Reader) (Config, error) {
+	var cfg Config
+	decoder := yaml.NewDecoder(reader)
 	decoder.KnownFields(true)
 	var input struct {
 		Config        `yaml:",inline"`

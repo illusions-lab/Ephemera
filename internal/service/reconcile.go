@@ -78,6 +78,7 @@ type runnerEvent struct {
 }
 
 type reconciler struct {
+	intakePaused                func() bool
 	gate                        intakeGate
 	budget                      *resourceBudget
 	images                      *imageUpdates
@@ -398,7 +399,7 @@ func (r *reconciler) reconcile(ctx context.Context, now time.Time) (int, status.
 	capacityReason := r.imageReason
 	prune := r.images != nil && !r.draining && !manual && now.After(r.nextPrune)
 	var needsDisk imageDiskPressure
-	if r.connected && !r.draining && !manual && !r.imageBlocked.Load() && !hasRecovery(r.instances) {
+	if r.connected && !r.draining && !manual && (r.intakePaused == nil || !r.intakePaused()) && !r.imageBlocked.Load() && !hasRecovery(r.instances) {
 		local := r.localInstances()
 		startingCount := 0
 		for _, i := range r.instances {

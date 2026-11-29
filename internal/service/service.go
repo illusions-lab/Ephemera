@@ -23,6 +23,7 @@ type Options struct {
 	ImageChannelFile                                      string
 	ActivationID                                          string
 	Create, Claim                                         bool
+	LinuxInstall                                          bool
 }
 
 func Run(ctx context.Context, opts Options, logger *slog.Logger) error {
@@ -159,7 +160,7 @@ func run(ctx context.Context, opts Options, logger *slog.Logger,
 		PrivateKey:     key,
 		MaxConcurrent:  cfg.Runner.MaxConcurrent,
 		Owner:          owner,
-		Create:         opts.Create,
+		Create:         opts.Create && !opts.LinuxInstall,
 		Claim:          opts.Claim,
 	}
 	if cfg.Runner.Execute {
@@ -179,6 +180,12 @@ func run(ctx context.Context, opts Options, logger *slog.Logger,
 		updates := newImageUpdates(cfg, root, selected, logger, prepare, opts.ImageChannelFile, managedCache...)
 		if runtime.GOOS == "darwin" && opts.ActivationID != "" && root == host.StateDir() && cfg.VM.Backend == "tart" {
 			updates.manualSource = cfg.VM.ImageRef
+		}
+		if opts.LinuxInstall {
+			orderConfig.IntakePaused = func() bool {
+				_, err := os.Stat("/opt/ephemera/transaction/hold-intake")
+				return !errors.Is(err, os.ErrNotExist)
+			}
 		}
 		return execute(ctx, cfg, orderConfig, selected.Namespace, store, selected.VM, runners, logger, listen, prepareCurrent,
 			func(connected, recovering, stopping bool, update orders.Update, counts status.Instances) error {
