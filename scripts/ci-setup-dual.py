@@ -121,8 +121,8 @@ def run(ephe, root):
         terminal.until("Ubuntu 24.04 LTS checkbox change", lambda: terminal.selected_row("Ubuntu 24.04 LTS") not in ("", selected))
         terminal.child.send(b"\r")
 
-        edit_pool(terminal, "24.04")
         edit_pool(terminal, "26.04", concurrency="2")
+        edit_pool(terminal, "24.04")
         terminal.view("Review local runner settings")
         terminal.select(
             "Edit Ubuntu 24.04 LTS",
