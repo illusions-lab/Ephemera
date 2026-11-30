@@ -60,6 +60,7 @@ type Config struct {
 		Arch                   string `yaml:"arch,omitempty"`
 		ImageRef               string `yaml:"image_ref,omitempty"`
 		Profile                string `yaml:"profile,omitempty"`
+		Recipe                 string `yaml:"recipe,omitempty"`
 		VCPUs                  int
 		MemoryMiB              int    `yaml:"memory_mib"`
 		DiskGiB                int    `yaml:"disk_gib,omitempty"`
@@ -174,7 +175,11 @@ func (cfg Config) Validate() error {
 		return errors.New("execution requires an Ubuntu amd64 or arm64 guest")
 	case cfg.VM.Backend != "qemu" && cfg.VM.Backend != "tart":
 		return errors.New("vm.backend must be qemu or tart")
-	case cfg.VM.Backend == "tart" && (cfg.VM.Image != "macos" || cfg.VM.Arch != "arm64" || cfg.VM.Profile != "" || (!tartImageReference.MatchString(cfg.VM.ImageRef) && !localTartImageReference.MatchString(cfg.VM.ImageRef))):
+	case cfg.VM.Recipe != "" && cfg.VM.Recipe != "default" && cfg.VM.Recipe != "upstream":
+		return errors.New("vm.recipe must be default or upstream")
+	case cfg.VM.Backend == "tart" && (cfg.VM.Image != "macos" || cfg.VM.Arch != "arm64" ||
+		(cfg.VM.ImageRef == "" && cfg.VM.Profile == "" && cfg.VM.Recipe == "") ||
+		(cfg.VM.ImageRef != "" && !tartImageReference.MatchString(cfg.VM.ImageRef) && !localTartImageReference.MatchString(cfg.VM.ImageRef))):
 		return errors.New("tart requires vm.image macos, vm.arch arm64 and a verified local build or an OCI vm.image_ref pinned by SHA-256 digest")
 	case cfg.VM.Backend == "qemu" && cfg.VM.ImageRef != "":
 		return errors.New("vm.image_ref is only supported by tart")
@@ -205,7 +210,10 @@ func (cfg Config) Validate() error {
 			return fmt.Errorf("vm.image / vm.arch: %w", err)
 		}
 	}
-	if cfg.VM.Profile != "" && (cfg.VM.Profile != "ubuntu-24.04" || cfg.VM.Image != "ubuntu" || (cfg.VM.Arch != "amd64" && cfg.VM.Arch != "arm64")) {
+	if cfg.VM.Profile != "" &&
+		!(cfg.VM.Profile == "ubuntu-24.04" && cfg.VM.Image == "ubuntu" && (cfg.VM.Arch == "amd64" || cfg.VM.Arch == "arm64")) &&
+		!(cfg.VM.Profile == image.Ubuntu2604 && cfg.VM.Image == image.Ubuntu2604 && (cfg.VM.Arch == "amd64" || cfg.VM.Arch == "arm64")) &&
+		!(cfg.VM.Profile == "macos-26" && cfg.VM.Backend == "tart") {
 		return errors.New("vm.profile must name an available recipe for the selected image and architecture")
 	}
 	if cfg.GitHub.Labels != nil {

@@ -114,9 +114,9 @@ func editRunner(cfg *config.Config) error {
 	concurrent := strconv.Itoa(runner.MaxConcurrent)
 	startup, idle := runner.StartupTimeout.String(), runner.IdleTimeout.String()
 	err := huh.NewForm(huh.NewGroup(
-		huh.NewSelect[bool]().Title("Should Ephemera accept jobs when the service starts?").Options(
-			huh.NewOption("Observe only", false),
-			huh.NewOption("Execute jobs", true),
+		huh.NewSelect[bool]().Title("How will you use this server?").Options(
+			huh.NewOption("Observe only: verify the GitHub connection without accepting jobs", false),
+			huh.NewOption("Execute jobs: use this server as a GitHub Actions runner host", true),
 		).Value(&runner.Execute),
 		huh.NewInput().Title("Maximum concurrent runners").Value(&concurrent).Validate(intRange(1, math.MaxInt32)),
 		huh.NewInput().Title("Runner startup timeout").Value(&startup).Validate(positiveDuration),

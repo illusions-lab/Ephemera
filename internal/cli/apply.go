@@ -81,6 +81,9 @@ func loadConfigCandidate(ctx context.Context) (configCandidate, error) {
 	if err != nil {
 		return configCandidate{}, err
 	}
+	if err := backend.CheckImageCandidate(ctx, cfg, host.StateDir()); err != nil {
+		return configCandidate{}, err
+	}
 	key, err := config.ReadKey(host.KeyPath())
 	if err != nil {
 		return configCandidate{}, err

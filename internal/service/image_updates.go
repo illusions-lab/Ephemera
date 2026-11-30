@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,31 +67,11 @@ type imageUpdates struct {
 }
 
 func newImageUpdates(cfg config.Config, root string, selection backend.Selection, logger *slog.Logger, build backend.ImageBuilder, channelFile string, managedBaseline ...string) *imageUpdates {
-	platform := runtime.GOOS + "/" + runtime.GOARCH
-	stateFile := "state.json"
-	custom := cfg.VM.Backend == "tart" && cfg.VM.ImageRef != config.MacDefaults().VM.ImageRef
-	if custom {
-		stateFile = "custom-state.json"
-	}
-	if cfg.VM.Backend == "qemu" {
-		_, override := cfg.ImageSources[cfg.VM.Image][cfg.VM.Arch]
-		custom = !(image.Platform{Tag: cfg.VM.Image}).IsUbuntu() || override
-		if cfg.VM.Image == image.Ubuntu2604 {
-			platform = "linux/" + image.Ubuntu2604 + "/" + cfg.VM.Arch
-			stateFile = image.Ubuntu2604 + "-" + cfg.VM.Arch + "-state.json"
-			if override {
-				stateFile = "custom-" + stateFile
-			}
-		} else if custom {
-			stateFile = "custom-state.json"
-		}
-	}
-	u := &imageUpdates{channelFile: channelFile, path: filepath.Join(root, "image-channel", stateFile), platform: platform, logger: logger,
-		enabled: !custom && cfg.Runner.ImageAutoUpdate != nil && *cfg.Runner.ImageAutoUpdate, rebuild: selection.PrepareImage, cacheMax: uint64(cfg.VM.CacheMaxGiB) * gib, extraRetained: cfg.VM.ExtraRetainedImages, pruneOnPressure: cfg.VM.PruneOnDiskPressure}
-	if localName, ok := strings.CutPrefix(cfg.VM.ImageRef, "local:"); ok && cfg.VM.Backend == "tart" {
-		// Keep the local recipe separate from rollback records of previously used sources.
-		u.path = filepath.Join(root, "image-channel", localName+"-state.json")
-	}
+	selected := selection.Recipe
+	platform := selected.ChannelPlatform
+	managed := platform != ""
+	u := &imageUpdates{channelFile: channelFile, path: filepath.Join(root, "image-channel", selected.StateFile), platform: platform, logger: logger,
+		enabled: managed && cfg.Runner.ImageAutoUpdate != nil && *cfg.Runner.ImageAutoUpdate, rebuild: selection.PrepareImage, cacheMax: uint64(cfg.VM.CacheMaxGiB) * gib, extraRetained: cfg.VM.ExtraRetainedImages, pruneOnPressure: cfg.VM.PruneOnDiskPressure}
 	managedCache := filepath.Join(root, "image-channel", "cache")
 	if cfg.VM.ImageCacheDir != "" {
 		managedCache = filepath.Join(cfg.VM.ImageCacheDir, "channel")
@@ -109,7 +88,7 @@ func newImageUpdates(cfg config.Config, root string, selection backend.Selection
 		u.managed = func(id string) bool {
 			dir := filepath.Dir(id)
 			cache := filepath.Dir(dir)
-			owned := cache == managedCache || !custom && slices.Contains(managedBaseline, cache)
+			owned := cache == managedCache || managed && slices.Contains(managedBaseline, cache)
 			return (image.Platform{Tag: cfg.VM.Image}).IsUbuntu() && owned && filepath.Base(id) == "image.qcow2" && keyedDirectory.MatchString(filepath.Base(dir))
 		}
 		u.imagePath = filepath.Dir
@@ -155,7 +134,7 @@ func newImageUpdates(cfg config.Config, root string, selection backend.Selection
 		}
 		tart := selection.VM.(*vm.Tart)
 		id := recipe.TartRef
-		id, check, err := tart.PrepareImage(ctx, id, recipe.RunnerVersion, recipe.RunnerSHA256, cfg.VM.AppleToolchain, nil)
+		id, check, err := tart.PrepareImage(ctx, id, recipe.RunnerVersion, recipe.RunnerSHA256, selected.AppleToolchain, nil)
 		if err != nil {
 			return preparedImage{}, err
 		}

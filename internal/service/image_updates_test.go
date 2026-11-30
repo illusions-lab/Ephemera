@@ -11,10 +11,53 @@ import (
 	"time"
 
 	"github.com/actions/scaleset"
+	"github.com/illusions-lab/Ephemera/internal/backend"
+	"github.com/illusions-lab/Ephemera/internal/config"
 	"github.com/illusions-lab/Ephemera/internal/imagechannel"
+	"github.com/illusions-lab/Ephemera/internal/imageprofile"
 	"github.com/illusions-lab/Ephemera/internal/orders"
 	"github.com/illusions-lab/Ephemera/internal/vm"
 )
+
+func TestImageRecoveryUsesOnlySelectedRecipeState(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg := config.Defaults()
+	autoUpdate := true
+	cfg.Runner.ImageAutoUpdate = &autoUpdate
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "image-channel")
+	if err := writeImageState(filepath.Join(stateDir, "custom-state.json"), updateState{Highest: 42}); err != nil {
+		t.Fatal(err)
+	}
+	stateFile := "custom-ubuntu-a-state.json"
+	if err := writeImageState(filepath.Join(stateDir, stateFile), updateState{Highest: 12}); err != nil {
+		t.Fatal(err)
+	}
+	first := backend.Selection{Recipe: imageprofile.Selection{StateFile: stateFile}}
+	second := backend.Selection{Recipe: imageprofile.Selection{StateFile: "custom-ubuntu-b-state.json"}}
+	baseline := preparedImage{id: "cached-base"}
+	for _, test := range []struct {
+		name        string
+		selection   backend.Selection
+		wantHighest uint64
+	}{
+		{"same recipe", first, 12},
+		{"different recipe", second, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			updates := newImageUpdates(cfg, root, test.selection, logger, nil, "")
+			if updates.enabled {
+				t.Fatal("custom recipe must not follow the bundled image channel")
+			}
+			if got := updates.recover(t.Context(), baseline); got.id != baseline.id {
+				t.Fatalf("recover image = %q, want cached baseline %q", got.id, baseline.id)
+			}
+			if updates.state.Highest != test.wantHighest {
+				t.Fatalf("recovered revision = %d, want %d", updates.state.Highest, test.wantHighest)
+			}
+		})
+	}
+}
 
 func TestImageUpdatePersistsSwitchAndRollback(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))

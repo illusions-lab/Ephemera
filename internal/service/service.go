@@ -83,7 +83,6 @@ func run(ctx context.Context, opts Options, logger *slog.Logger,
 	current.Scope, current.ScaleSet = cfg.GitHub.ScopeURL, cfg.GitHub.ScaleSetName
 	current.MaxConcurrent = cfg.Runner.MaxConcurrent
 	current.Backend = cfg.VM.Backend
-	current.ImageSource = cfg.VM.ImageRef
 	if cfg.Runner.Execute && opts.Claim {
 		return errors.New("runner.execute cannot be combined with --claim")
 	}
@@ -107,6 +106,7 @@ func run(ctx context.Context, opts Options, logger *slog.Logger,
 	if err != nil {
 		return err
 	}
+	current.ImageSource = selected.Recipe.ImageRef
 	if opts.StatusSocket != "" {
 		closeStatus, err := host.ListenStatus(opts.StatusSocket, string(store), func() status.Snapshot { return *published.Load() })
 		if err != nil {
@@ -179,7 +179,7 @@ func run(ctx context.Context, opts Options, logger *slog.Logger,
 		}
 		updates := newImageUpdates(cfg, root, selected, logger, prepare, opts.ImageChannelFile, managedCache...)
 		if runtime.GOOS == "darwin" && opts.ActivationID != "" && root == host.StateDir() && cfg.VM.Backend == "tart" {
-			updates.manualSource = cfg.VM.ImageRef
+			updates.manualSource = selected.Recipe.ImageRef
 		}
 		if opts.LinuxInstall {
 			orderConfig.IntakePaused = func() bool {
