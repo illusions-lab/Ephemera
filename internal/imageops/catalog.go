@@ -2,6 +2,8 @@ package imageops
 
 import (
 	"cmp"
+	_ "embed"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -14,6 +16,7 @@ import (
 
 type Entry struct {
 	ID, Name, Backend, Tag, Arch string
+	Labels                       []string
 }
 
 type Candidate struct {
@@ -22,21 +25,40 @@ type Candidate struct {
 	Err    error
 }
 
+//go:embed runner_catalog.json
+var runnerCatalog []byte
+
 func Catalog() []Entry {
-	return []Entry{
-		{"ubuntu-24.04/amd64", "Ubuntu 24.04 LTS", "qemu", "ubuntu", "amd64"},
-		{"ubuntu-24.04/arm64", "Ubuntu 24.04 LTS", "qemu", "ubuntu", "arm64"},
-		{"ubuntu-26.04/amd64", "Ubuntu 26.04 LTS", "qemu", "ubuntu-26.04", "amd64"},
-		{"ubuntu-26.04/arm64", "Ubuntu 26.04 LTS", "qemu", "ubuntu-26.04", "arm64"},
-		{"macos-26/arm64", "macOS 26", "tart", "macos", "arm64"},
-		{"windows-2025/amd64", "Windows Server 2025", "qemu", "windows", "amd64"},
-		{"windows-11-arm/arm64", "Windows 11", "qemu", "windows", "arm64"},
+	var entries []Entry
+	if err := json.Unmarshal(runnerCatalog, &entries); err != nil {
+		panic(fmt.Sprintf("invalid bundled runner catalog: %v", err))
 	}
+	return entries
+}
+
+// GitHubDefault reports whether GitHub assigns a standard latest label to
+// this entry or to the same Ubuntu release on x64.
+func (e Entry) GitHubDefault(catalog []Entry) bool {
+	for _, label := range e.Labels {
+		if strings.HasSuffix(label, "-latest") || label == "macos-latest-large" {
+			return true
+		}
+	}
+	if e.Arch != "arm64" || !strings.HasPrefix(e.ID, "ubuntu-") {
+		return false
+	}
+	profile, _, _ := strings.Cut(e.ID, "/")
+	for _, entry := range catalog {
+		if entry.ID == profile+"/amd64" && slices.Contains(entry.Labels, "ubuntu-latest") {
+			return true
+		}
+	}
+	return false
 }
 
 func (e Entry) Config(cfg config.Config) config.Config {
 	cfg.RunnerPools = nil
-	if cfg.VM.Backend == e.Backend && cfg.VM.Image == e.Tag && cfg.VM.Arch == e.Arch {
+	if e.Matches(cfg) {
 		return cfg
 	}
 	cfg.VM.Backend, cfg.VM.Image, cfg.VM.Arch = e.Backend, e.Tag, e.Arch
@@ -64,7 +86,14 @@ func (e Entry) NewPool(cfg config.Config) config.RunnerPool {
 
 // Matches recognizes a configured pool even when it has a custom ID or name.
 func (e Entry) Matches(cfg config.Config) bool {
-	return cfg.VM.Image == e.Tag && cfg.VM.Arch == e.Arch && cfg.VM.Backend == e.Backend
+	if cfg.VM.Image != e.Tag || cfg.VM.Arch != e.Arch || cfg.VM.Backend != e.Backend {
+		return false
+	}
+	profile, _, _ := strings.Cut(e.ID, "/")
+	if cfg.VM.Profile != "" {
+		return cfg.VM.Profile == profile
+	}
+	return profile == e.Tag || profile == "ubuntu-24.04" && e.Tag == "ubuntu" || profile == "macos-26" && e.Tag == "macos"
 }
 
 func Candidates(cfg config.Config, host imageprofile.Host) []Candidate {
@@ -93,7 +122,7 @@ func Resolve(cfg config.Config, host imageprofile.Host, id string) (config.Confi
 	}
 	for _, entry := range Candidates(cfg, host) {
 		profile, _, _ := strings.Cut(entry.ID, "/")
-		if entry.ID == id || entry.PoolID() == id || (profile == id && entry.Arch == host.GOARCH) {
+		if entry.ID == id || entry.PoolID() == id || (profile == id || slices.Contains(entry.Labels, id)) && entry.Arch == host.GOARCH {
 			return entry.Config, entry.Err
 		}
 	}

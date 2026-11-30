@@ -29,7 +29,9 @@ func chooseFirstRunMode(cfg *config.Config) error {
 
 func choosePools(cfg *config.Config) ([]string, error) {
 	host := imageprofile.Host{GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}
-	var options []huh.Option[string]
+	var options, unavailableOptions []huh.Option[string]
+	unavailable := make(map[string]error)
+	var preferred string
 	var selected []string
 	pools := maps.Clone(cfg.RunnerPools)
 	if pools == nil {
@@ -38,6 +40,7 @@ func choosePools(cfg *config.Config) ([]string, error) {
 	for id := range pools {
 		selected = append(selected, id)
 	}
+	catalog := imageops.Catalog()
 	for _, candidate := range imageops.Candidates(*cfg, host) {
 		id := candidate.PoolID()
 		for _, pool := range cfg.ExpandPools() {
@@ -48,8 +51,17 @@ func choosePools(cfg *config.Config) ([]string, error) {
 		}
 		if candidate.Err != nil {
 			if _, exists := pools[id]; !exists {
+				unavailable[id] = candidate.Err
+				reason := candidate.Err.Error()
+				var diagnostic *imageprofile.Error
+				if errors.As(candidate.Err, &diagnostic) {
+					reason = diagnostic.Detail
+				}
+				unavailableOptions = append(unavailableOptions, huh.NewOption(candidate.Name+" ("+candidate.Arch+") · "+reason, id))
 				continue
 			}
+		} else if preferred == "" && candidate.GitHubDefault(catalog) {
+			preferred = id
 		}
 		options = append(options, huh.NewOption(candidate.Name+" ("+candidate.Arch+")", id))
 		if _, exists := pools[id]; !exists {
@@ -66,12 +78,18 @@ func choosePools(cfg *config.Config) ([]string, error) {
 		return nil, fmt.Errorf("no supported job images for %s/%s; run ephe image available --all", host.GOOS, host.GOARCH)
 	}
 	if len(selected) == 0 {
-		selected = []string{options[0].Value}
+		if preferred != "" {
+			selected = []string{preferred}
+		}
 	}
+	options = append(options, unavailableOptions...)
 	if runtime.GOOS == "darwin" {
-		id := selected[0]
+		id := options[0].Value
+		if len(selected) > 0 {
+			id = selected[0]
+		}
 		if err := huh.NewSelect[string]().Title("Which operating system should this host support?").
-			Options(options...).Value(&id).Run(); err != nil {
+			Options(options...).Validate(func(id string) error { return unavailable[id] }).Value(&id).Run(); err != nil {
 			return nil, err
 		}
 		selected = []string{id}
@@ -81,6 +99,11 @@ func choosePools(cfg *config.Config) ([]string, error) {
 		Options(options...).Validate(func(ids []string) error {
 		if len(ids) == 0 {
 			return fmt.Errorf("select at least one image")
+		}
+		for _, id := range ids {
+			if err := unavailable[id]; err != nil {
+				return fmt.Errorf("%w; deselect this image to continue", err)
+			}
 		}
 		return nil
 	}).Value(&selected).Run(); err != nil {

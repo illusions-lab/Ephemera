@@ -1,0 +1,66 @@
+name: Sync GitHub runner catalog
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: runner-catalog-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          token: ${{ secrets.RUNNER_CATALOG_TOKEN || github.token }}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Check the official catalog for changes
+        id: catalog
+        run: |
+          python3 scripts/sync-runner-catalog.py
+          if ! git diff --quiet -- internal/imageops/runner_catalog.json; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Verify the updated catalog
+        if: steps.catalog.outputs.changed == 'true'
+        run: go test ./internal/imageops ./internal/cli/setup
+      - name: Update the catalog pull request
+        env:
+          CHANGED: ${{ steps.catalog.outputs.changed }}
+          GH_TOKEN: ${{ secrets.RUNNER_CATALOG_TOKEN || github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          branch=automation/github-runner-catalog
+          number=$(gh pr list --head "$branch" --base "$BASE" --state open --json number --jq '.[0].number // empty')
+          if [[ "$CHANGED" != true ]]; then
+            if [[ -n "$number" ]]; then gh pr close "$number"; fi
+            exit 0
+          fi
+          remote=$(git ls-remote origin "refs/heads/$branch")
+          expected=${remote%%$'\t'*}
+          git add internal/imageops/runner_catalog.json
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+            commit -m 'Sync GitHub-hosted runner image catalog'
+          if [[ -n "$expected" ]]; then
+            git fetch --depth=1 origin "refs/heads/$branch"
+          fi
+          if [[ -z "$expected" ]] || ! git diff --quiet "$expected" HEAD; then
+            git push --force-with-lease="refs/heads/$branch:$expected" origin "HEAD:refs/heads/$branch"
+          fi
+          if [[ -z "$number" ]]; then
+            gh pr create --head "$branch" --base "$BASE" \
+              --title 'Sync GitHub-hosted runner image catalog' \
+              --body 'Updates the bundled image list and default labels from the official actions/runner-images catalog. Host and image-build eligibility is determined by Ephemera.'
+          fi

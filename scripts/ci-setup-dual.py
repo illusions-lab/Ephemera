@@ -116,9 +116,9 @@ def run(ephe, root):
         terminal.select("Execute jobs")
         terminal.view("Which operating systems should this host support?")
         terminal.child.send(b"\033[B")
-        selected = terminal.until("Ubuntu 26.04 LTS selection", lambda: terminal.selected_row("Ubuntu 26.04 LTS"))
+        selected = terminal.until("Ubuntu 24.04 LTS selection", lambda: terminal.selected_row("Ubuntu 24.04 LTS"))
         terminal.child.send(b" ")
-        terminal.until("Ubuntu 26.04 LTS checkbox change", lambda: terminal.selected_row("Ubuntu 26.04 LTS") not in ("", selected))
+        terminal.until("Ubuntu 24.04 LTS checkbox change", lambda: terminal.selected_row("Ubuntu 24.04 LTS") not in ("", selected))
         terminal.child.send(b"\r")
 
         edit_pool(terminal, "24.04")

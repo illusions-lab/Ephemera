@@ -269,6 +269,31 @@ GitHub Actions settings before the first production run.
   must be visible to the repository's acceptance workflow. Keep its GitHub App
   key private to the host and reserve the test Scale Sets for this workflow.
 
+### GitHub runner catalog
+
+Setup displays the full [GitHub-hosted runner catalog](https://github.com/actions/runner-images#available-images)
+bundled with the installed release. It lists images that can run on the
+current host first, with a reason shown for each unavailable entry. Use
+`ephe image available` to list eligible images, or
+`ephe image available --all` to include unavailable entries and their
+requirements.
+
+For a new setup, Ephemera preselects an eligible GitHub default. In the
+current catalog, `ubuntu-latest` selects Ubuntu 26.04 on Linux AMD64.
+Linux ARM64 follows the same Ubuntu release when its native image is
+available. You can select other eligible versions or prepare several
+images. Existing pools keep their saved selections.
+
+The [catalog sync workflow](.github/workflows/runner-catalog.yml) checks
+upstream daily and can also be run manually. When GitHub adds or removes an
+image or changes a default label, it opens or updates a pull request.
+Merging that pull request updates the catalog bundled with the next release.
+Catalog updates do not install new build backends.
+
+If the repository disallows pull request creation with `GITHUB_TOKEN`,
+provide a repository-scoped `RUNNER_CATALOG_TOKEN` with Contents and Pull
+requests write permissions for the sync workflow.
+
 ### Runner images and readiness
 
 **Image source policy.** For macOS and Linux guests, use the official GitHub
@@ -282,7 +307,7 @@ OS installation media
 and vendor tools required by the GitHub recipe must come from their official
 publishers.
 
-The current defaults in the table below predate this policy. The
+The base recipes listed below predate this policy. The
 [official image trial](packaging/macos/official-runner-image-trial.md)
 tracks validation before those defaults can be migrated.
 
@@ -290,7 +315,7 @@ tracks validation before those defaults can be migrated.
 | --- | --- | --- |
 | Ubuntu 24.04 (`ubuntu-24.04`) | AMD64 | Ubuntu cloud image, QEMU/KVM on a matching Linux host |
 | Ubuntu 24.04 (`ubuntu-24.04-arm`) | ARM64 | Ubuntu cloud image, QEMU/KVM on a matching Linux host |
-| Ubuntu 26.04 (`ubuntu-26.04`, `ubuntu-latest`) | AMD64 | Ubuntu cloud image, QEMU/KVM on a matching Linux host |
+| Ubuntu 26.04 (`ubuntu-26.04`) | AMD64 | Ubuntu cloud image, QEMU/KVM on a matching Linux host |
 | Ubuntu 26.04 (`ubuntu-26.04-arm`) | ARM64 | Ubuntu cloud image, QEMU/KVM on a matching Linux host |
 | macOS Tahoe | ARM64 | Digest-pinned Cirrus Labs Tart image, Tart on Apple Silicon |
 | Windows | AMD64 planned | QEMU on Linux |
@@ -310,7 +335,7 @@ sudo apt install qemu-system-arm qemu-efi-aarch64 qemu-utils guestfs-tools cloud
 
 After installation, run `sudo ephe image prepare` to build or verify the selected image as the service account. If a previous version created a root-owned default cache, run `sudo ephe image migrate-cache` to drain, repair ownership, and resume the service. Linux caches validated disks under `/var/lib/ephemera/image` and uses copy-on-write overlays for jobs. See [VM resources and storage](#vm-resources-and-storage) to configure guest disk size. Tart execution prepares a local base with a verified runner before activation, and job VMs clone that base. To change source pins, update `image.ubuntu.amd64` or `image.ubuntu.arm64` in the [example configuration](configs/ephemera.example.yaml). If libguestfs stalls on a nested host, try `LIBGUESTFS_BACKEND_SETTINGS=force_tcg` for image preparation. Job execution still requires KVM.
 
-The setup catalog maps the Ubuntu labels above to Ephemera's base builds. Set `vm.image: ubuntu-26.04` and `vm.arch: amd64` or `arm64` to select 26.04 in a configuration file. The `ubuntu` image tag continues to select 24.04. Each release uses its own automatic update entries and rollback state. The 26.04 base build uses Canonical's cloud image and GitHub's Runner package. The full GitHub provisioning recipe is tracked separately below. See the [official image catalog](https://github.com/actions/runner-images#available-images) for GitHub's hosted tool inventory.
+The Ubuntu entries in this table use Ephemera base builds. In `runner_pools`, set `image: ubuntu-26.04` and `arch: amd64` or `arm64` to select 26.04. The `ubuntu` image tag selects 24.04. Each release uses its own automatic update entries and rollback state. The 26.04 base build uses Canonical's cloud image and GitHub's Runner package. The full GitHub provisioning recipe is tracked separately below. See the [official image catalog](https://github.com/actions/runner-images#available-images) for GitHub's hosted tool inventory.
 
 ## Upgrades and unattended installation
 
