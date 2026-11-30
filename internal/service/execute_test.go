@@ -73,7 +73,7 @@ func TestExecutionPreparesImageAfterRecovery(t *testing.T) {
 				return nil
 			}
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			err := execute(ctx, cfg, github, old.Namespace, store, fake, registry, logger, listen, prepare,
+			err := execute(ctx, cfg, github, old.Namespace, store, fake, registry, logger, listen, prepare, poolExecution{},
 				func(connected, recovering, _ bool, _ orders.Update, counts status.Instances) error {
 					if connected {
 						healthy.Store(true)

@@ -37,9 +37,17 @@ type instanceState struct {
 	deadline            time.Time
 	createdAt           time.Time
 	cancel              context.CancelFunc
+	releaseStart        func()
 	inFlight, launching bool
 	recovered           bool
 	failures            int
+}
+
+func (i *instanceState) releaseStartupResources() {
+	if i.releaseStart != nil {
+		i.releaseStart()
+		i.releaseStart = nil
+	}
 }
 
 type eventKind int
@@ -59,28 +67,32 @@ const (
 	imageAvailable
 	imageRepaired
 	drainStatus
+	manualImageOperation
 )
 
 type runnerEvent struct {
-	kind       eventKind
-	drain      control.Request
-	drainReply chan control.Snapshot
-	image      preparedImage
-	source     *preparedImage
-	checked    time.Time
-	imageReply chan updateState
-	update     orders.Update
-	reply      chan struct{}
-	id         string
-	runnerID   int
-	stage      string
-	err        error
+	kind         eventKind
+	drain        control.Request
+	drainReply   chan control.Snapshot
+	operation    control.Request
+	operationCtx context.Context
+	image        preparedImage
+	source       *preparedImage
+	checked      time.Time
+	imageReply   chan updateState
+	update       orders.Update
+	reply        chan struct{}
+	id           string
+	runnerID     int
+	stage        string
+	err          error
 }
 
 type reconciler struct {
 	intakePaused                func() bool
 	gate                        intakeGate
 	budget                      *resourceBudget
+	sharedBudget                *poolBudget
 	images                      *imageUpdates
 	active                      atomic.Pointer[preparedImage]
 	imageBlocked                atomic.Bool
@@ -101,6 +113,7 @@ type reconciler struct {
 	startFailures               int
 	update                      orders.Update
 	reportRows                  func([]status.Instance)
+	reportImage                 func(string)
 	report                      func(bool, bool, bool, orders.Update, status.Instances) error
 }
 
@@ -129,6 +142,11 @@ func (r *reconciler) submit(ctx context.Context, event runnerEvent) error {
 func (r *reconciler) run(ctx context.Context, restored []vm.Instance, afterRecovery func() error, capacity func(int)) error {
 	workers, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancel()
+	defer func() {
+		for _, instance := range r.instances {
+			instance.releaseStartupResources()
+		}
+	}()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 	for _, instance := range restored {
@@ -168,6 +186,9 @@ func (r *reconciler) run(ctx context.Context, restored []vm.Instance, afterRecov
 		if r.reportRows != nil {
 			r.reportRows(r.instanceRows())
 		}
+		if r.reportImage != nil {
+			r.reportImage(r.template.Image)
+		}
 		if err := r.report(r.connected, recovering, r.draining, r.update, counts); err != nil && reportErr == nil {
 			reportErr = err
 			free = 0
@@ -196,6 +217,12 @@ func (r *reconciler) apply(event runnerEvent) {
 	switch event.kind {
 	case drainStatus:
 		event.drainReply <- r.drainSnapshot(event.drain)
+	case manualImageOperation:
+		if event.operation.Rollback != nil {
+			event.drainReply <- r.manualRollback(*event.operation.Rollback)
+		} else if event.operation.Prune != nil {
+			event.drainReply <- r.manualPrune(event.operationCtx, *event.operation.Prune)
+		}
 	case statistics:
 		if !r.draining {
 			r.connected = true
@@ -273,6 +300,7 @@ func (r *reconciler) apply(event runnerEvent) {
 		if i == nil {
 			return
 		}
+		i.releaseStartupResources()
 		r.startFailures = 0
 		r.retryStart = time.Time{}
 		i.launching = false
@@ -340,11 +368,13 @@ func (r *reconciler) apply(event runnerEvent) {
 			r.budget.checked = time.Time{}
 		}
 		i := r.instances[event.id]
+		i.releaseStartupResources()
 		i.LocalReclaimed, i.inFlight = true, false
 		i.failures, i.deadline = 0, time.Time{}
 	case cleaned:
 		i := r.instances[event.id]
 		if event.err == nil {
+			i.releaseStartupResources()
 			delete(r.instances, event.id)
 		} else {
 			i.inFlight = false
@@ -409,6 +439,9 @@ func (r *reconciler) reconcile(ctx context.Context, now time.Time) (int, status.
 		}
 		slots, reason := r.budget.slots(now, startingCount, max(0, r.limit-local))
 		capacityReason = reason
+		if sharedSlots, sharedReason := r.sharedBudget.slots(slots); sharedSlots < slots {
+			slots, capacityReason = sharedSlots, sharedReason
+		}
 		if prune && r.images.pruneOnPressure && slots == 0 && r.budget != nil &&
 			reason == r.budget.diskCapacityReason() && !now.Before(r.retryStart) &&
 			(r.update.AvailableJobs > 0 || local < r.update.TargetRunners) {
@@ -433,10 +466,16 @@ func (r *reconciler) reconcile(ctx context.Context, now time.Time) (int, status.
 				slots = 0
 				break
 			}
+			releaseStart, reason := r.sharedBudget.reserve()
+			if reason != "" {
+				r.gate.mu.Unlock()
+				slots, capacityReason = 0, reason
+				break
+			}
 			i := r.template
 			i.ID, i.Resource = id.String(), runnerName(id.String())
 			startCtx, cancel := context.WithTimeout(ctx, r.startupTimeout)
-			r.instances[i.ID] = &instanceState{Instance: i, phase: starting, createdAt: now, launching: true, cancel: cancel, deadline: now.Add(r.startupTimeout)}
+			r.instances[i.ID] = &instanceState{Instance: i, phase: starting, createdAt: now, launching: true, cancel: cancel, releaseStart: releaseStart, deadline: now.Add(r.startupTimeout)}
 			r.gate.mu.Unlock()
 			go r.launch(ctx, startCtx, i, r.active.Load())
 			local++

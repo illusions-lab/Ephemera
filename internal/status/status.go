@@ -26,7 +26,15 @@ type ImageUpdate struct {
 	RolledBack     bool      `json:"rolled_back,omitempty"`
 }
 
+type Pool struct {
+	ID    string `json:"id"`
+	Image string `json:"image,omitempty"`
+	Arch  string `json:"arch,omitempty"`
+	Snapshot
+}
+
 type Snapshot struct {
+	Pools         []Pool       `json:"pools,omitempty"`
 	InstanceRows  []Instance   `json:"-"`
 	ConfigDigest  string       `json:"config_digest,omitempty"`
 	RunnerGroup   string       `json:"runner_group,omitempty"`
@@ -40,6 +48,7 @@ type Snapshot struct {
 	ScaleSet      string       `json:"scale_set,omitempty"`
 	Backend       string       `json:"backend,omitempty"`
 	ImageSource   string       `json:"image_source,omitempty"`
+	ImageID       string       `json:"image_id,omitempty"`
 	Instances     *Instances   `json:"instances,omitempty"`
 	Intake        string       `json:"intake"`
 	MaxConcurrent int          `json:"max_concurrent,omitempty"`
@@ -47,6 +56,7 @@ type Snapshot struct {
 }
 
 type Instance struct {
+	Pool      string    `json:"pool,omitempty"`
 	ID        string    `json:"id"`
 	Runner    string    `json:"runner"`
 	State     string    `json:"state"`
@@ -131,7 +141,7 @@ func Read(ctx context.Context, path string) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("status socket returned HTTP %d", response.StatusCode)
 	}
 	var snapshot Snapshot
-	if err := json.NewDecoder(io.LimitReader(response.Body, 32768)).Decode(&snapshot); err != nil {
+	if err := json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&snapshot); err != nil {
 		return Snapshot{}, fmt.Errorf("decode daemon status: %w", err)
 	}
 	if snapshot.Phase == "" {

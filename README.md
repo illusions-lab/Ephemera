@@ -87,6 +87,28 @@ the Scale Set name shown by `ephe status` to target that specific set.
 If `github.labels` is absent, Ephemera preserves existing extra labels.
 If it is present, it defines the extra labels, and an empty list removes them.
 
+### Runner pools
+
+On Linux, `runner_pools` lets one installation use multiple supported Ubuntu
+versions on the host architecture. Set a distinct `scale_set_name` and
+`max_concurrent` for each pool. The configured Scale Set name selects that
+pool explicitly. The generic target `ephemera-ubuntu-amd64` (or
+`ephemera-ubuntu-arm64`) selects the highest executing Ubuntu version for that
+architecture. Set `github.route_prefix` to give a test deployment its own
+generic target. If that pool is full, generic jobs wait. A pool marked
+`prepare_only` can be built and cached without taking jobs.
+
+If the generic target already exists as the name of a different Scale Set,
+configuration apply reports the conflict before changing routing. Resolve the
+name conflict in GitHub and configure the old pool with its version-specific
+name before retrying.
+
+Use `ephe image list` to inspect cached storage and compare saved and active
+pools. `ephe image select <image>` stages a pool change. It takes effect after
+`ephe config apply`. `ephe image rollback --pool <id>` targets new jobs in one
+pool. `ephe image prune --dry-run` previews verified, retired QEMU images in
+private update caches. Shared, custom, and unverified cache entries are retained.
+
 ### VM resources and storage
 
 The setup wizard and **VM and images** in `ephe config` show an estimated runner

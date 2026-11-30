@@ -6,9 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"runtime"
-	"sync/atomic"
-	"time"
 
 	"github.com/illusions-lab/Ephemera/internal/backend"
 	"github.com/illusions-lab/Ephemera/internal/config"
@@ -29,24 +28,37 @@ type Options struct {
 func Run(ctx context.Context, opts Options, logger *slog.Logger) error {
 	return run(ctx, opts, logger, backend.BuildImage, orders.Listen)
 }
-func run(ctx context.Context, opts Options, logger *slog.Logger,
-	prepare backend.ImageBuilder,
-	listen func(context.Context, orders.Config, *slog.Logger, func(context.Context, orders.Update) error) error,
+func run(ctx context.Context, opts Options, logger *slog.Logger, prepare backend.ImageBuilder, listen listenFunc) error {
+	cfg, err := config.Load(opts.ConfigPath)
+	if err != nil {
+		_ = reportHealth(logger, "Degraded", "Starting")
+		return err
+	}
+	return supervise(ctx, opts, cfg, logger, prepare, listen)
+}
+
+type poolRuntime struct {
+	store       instanceStore
+	backendRoot string
+	group       *control.Group
+	hostBudget  *hostBudget
+	hold        func() bool
+	publish     func(status.Snapshot) error
+	isolated    bool
+}
+
+func runPool(ctx context.Context, opts Options, pool config.PoolConfig, runtimePool poolRuntime, logger *slog.Logger,
+	prepare backend.ImageBuilder, listen listenFunc,
 ) (result error) {
+	cfg := pool.Config
 	current := status.Snapshot{ActivationID: opts.ActivationID, Phase: "Starting", GitHub: "pending", Intake: "observing"}
 	if opts.Claim {
 		current.Intake = "test-claim"
 	}
-	var published atomic.Pointer[status.Snapshot]
-	publish := func() {
-		snapshot := current
-		published.Store(&snapshot)
-	}
-	publish()
+	publish := func() error { return runtimePool.publish(current) }
 	report := func(phase string) error {
 		current.Phase = phase
-		publish()
-		return reportHealth(logger, phase, "")
+		return publish()
 	}
 	defer func() {
 		state := "Stopping"
@@ -67,52 +79,27 @@ func run(ctx context.Context, opts Options, logger *slog.Logger,
 			return
 		}
 		current.Phase = state
-		publish()
-		if err := reportHealth(logger, state, current.FailedPhase); err != nil {
-			logger.Warn("Could not report service health", "state", state, "error", err)
+		if err := publish(); err != nil {
+			logger.Warn("Could not report pool health", "state", state, "error", err)
 		}
 	}()
-	cfg, err := config.Load(opts.ConfigPath)
-	if err != nil {
-		return err
-	}
-	current.ConfigDigest, err = config.Digest(cfg)
-	if err != nil {
-		return err
-	}
 	current.Scope, current.ScaleSet = cfg.GitHub.ScopeURL, cfg.GitHub.ScaleSetName
 	current.MaxConcurrent = cfg.Runner.MaxConcurrent
 	current.Backend = cfg.VM.Backend
 	if cfg.Runner.Execute && opts.Claim {
 		return errors.New("runner.execute cannot be combined with --claim")
 	}
-	root := opts.StateDir
-	if root == "" {
-		root = host.StateDir()
-	}
-	var store instanceStore
+	root := string(runtimePool.store)
 	if cfg.Runner.Execute {
 		current.Intake = "executing"
 	}
-	if cfg.Runner.Execute || opts.StatusSocket != "" {
-		var unlock func()
-		store, unlock, err = openInstances(root)
-		if err != nil {
-			return err
-		}
-		defer unlock()
-	}
-	selected, err := backend.Select(cfg, root, opts.CacheDir, logger, prepare, opts.Claim)
+	selected, err := backend.Select(cfg, runtimePool.backendRoot, opts.CacheDir, logger, prepare, opts.Claim)
 	if err != nil {
 		return err
 	}
 	current.ImageSource = selected.Recipe.ImageRef
-	if opts.StatusSocket != "" {
-		closeStatus, err := host.ListenStatus(opts.StatusSocket, string(store), func() status.Snapshot { return *published.Load() })
-		if err != nil {
-			return err
-		}
-		defer closeStatus()
+	if current.ImageSource == "" {
+		current.ImageSource = selected.Recipe.Profile
 	}
 	if err := report("Starting"); err != nil {
 		return err
@@ -171,23 +158,44 @@ func run(ctx context.Context, opts Options, logger *slog.Logger,
 		if err != nil {
 			return err
 		}
-		var pendingHealth bool
-		var nextHealthAttempt time.Time
 		var managedCache []string
-		if root == host.StateDir() && opts.CacheDir == host.ImageCache() {
+		if !runtimePool.isolated && root == host.StateDir() && opts.CacheDir == host.ImageCache() {
 			managedCache = append(managedCache, opts.CacheDir)
 		}
 		updates := newImageUpdates(cfg, root, selected, logger, prepare, opts.ImageChannelFile, managedCache...)
-		if runtime.GOOS == "darwin" && opts.ActivationID != "" && root == host.StateDir() && cfg.VM.Backend == "tart" {
-			updates.manualSource = selected.Recipe.ImageRef
+		if opts.CacheDir != "" && filepath.Clean(opts.CacheDir) != host.ImageCache() {
+			updates.privatePruneRoot = ""
 		}
 		if opts.LinuxInstall {
-			orderConfig.IntakePaused = func() bool {
-				_, err := os.Stat("/opt/ephemera/transaction/hold-intake")
-				return !errors.Is(err, os.ErrNotExist)
+			updates.pruneGuard = func() error {
+				draft, err := config.Load(host.ConfigPath())
+				if err != nil {
+					return fmt.Errorf("check saved configuration before cleanup: %w", err)
+				}
+				if draft.VM.ImageCacheDir != "" {
+					return errors.New("saved configuration uses a custom image cache")
+				}
+				return nil
 			}
 		}
-		return execute(ctx, cfg, orderConfig, selected.Namespace, store, selected.VM, runners, logger, listen, prepareCurrent,
+		if runtime.GOOS == "darwin" && opts.ActivationID != "" && runtimePool.backendRoot == host.StateDir() && cfg.VM.Backend == "tart" {
+			updates.manualSource = selected.Recipe.ImageRef
+		}
+		if runtimePool.isolated {
+			updates.prune, updates.pruneOnPressure = nil, false
+			updates.manualSource = ""
+		}
+		orderConfig.IntakePaused = runtimePool.hold
+		return execute(ctx, cfg, orderConfig, selected.Namespace, runtimePool.store, selected.VM, runners, logger, listen, prepareCurrent,
+			poolExecution{
+				group: runtimePool.group, poolID: pool.ID, hostBudget: runtimePool.hostBudget, images: updates,
+				reportImage: func(id string) {
+					if id != "" && cfg.VM.Backend == "qemu" {
+						id = filepath.Base(filepath.Dir(id))
+					}
+					current.ImageID = id
+				},
+			},
 			func(connected, recovering, stopping bool, update orders.Update, counts status.Instances) error {
 				current.Instances = &counts
 				current.ImageUpdate = updates.snapshot()
@@ -210,44 +218,12 @@ func run(ctx context.Context, opts Options, logger *slog.Logger,
 				case current.Demand != nil:
 					phase = "Reconnecting"
 				}
-				if current.Phase != phase {
-					current.Phase = phase
-					pendingHealth = true
-					nextHealthAttempt = time.Time{}
-				}
-				publish()
-				if !pendingHealth || time.Now().Before(nextHealthAttempt) {
-					return nil
-				}
-				if err := reportHealth(logger, phase, ""); err != nil {
-
+				current.Phase = phase
+				if err := publish(); err != nil {
 					logger.Warn("Retry service health notification", "phase", phase, "error", err)
-					nextHealthAttempt = time.Now().Add(5 * time.Second)
-					return nil
 				}
-				pendingHealth = false
 				return nil
-			}, func(rows []status.Instance) { current.InstanceRows = rows }, updates)
-	}
-	if store != "" && !opts.Claim {
-		closeControl, err := control.Listen(ctx, string(store), func(ctx context.Context, requests <-chan control.Request, replies chan<- control.Snapshot) {
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-requests:
-					select {
-					case <-ctx.Done():
-						return
-					case replies <- control.Snapshot{Ready: true}:
-					}
-				}
-			}
-		})
-		if err != nil {
-			return err
-		}
-		defer closeControl()
+			}, func(rows []status.Instance) { current.InstanceRows = rows })
 	}
 	_, checkImage, err := prepareCurrent()
 	if err != nil {
@@ -270,7 +246,9 @@ func run(ctx context.Context, opts Options, logger *slog.Logger,
 			}
 			healthy = true
 		}
-		publish()
+		if err := publish(); err != nil {
+			return err
+		}
 		logger.Info("Runner demand",
 			"available_jobs", update.AvailableJobs,
 			"assigned_jobs", update.AssignedJobs,

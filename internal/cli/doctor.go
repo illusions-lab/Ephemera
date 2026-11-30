@@ -19,6 +19,7 @@ import (
 	"github.com/illusions-lab/Ephemera/internal/backend"
 	"github.com/illusions-lab/Ephemera/internal/config"
 	"github.com/illusions-lab/Ephemera/internal/host"
+	"github.com/illusions-lab/Ephemera/internal/imageops"
 	"github.com/illusions-lab/Ephemera/internal/macos"
 	"github.com/illusions-lab/Ephemera/internal/orders"
 	"github.com/illusions-lab/Ephemera/internal/qemuplatform"
@@ -48,6 +49,7 @@ func runDoctor(args []string) error {
 	flags := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	path := flags.String("config", host.ConfigPath(), "configuration file")
 	keyPath := flags.String("github-app-key", host.KeyPath(), "GitHub App PEM file")
+	hostOnly := flags.Bool("host", false, "check host prerequisites without loading credentials")
 	repair := flags.Bool("repair", false, "recover and apply the saved macOS service configuration")
 	cacheDir := flags.String("image-cache", host.ImageCache(), "runner image cache directory")
 	if err := flags.Parse(args); err != nil {
@@ -62,6 +64,12 @@ func runDoctor(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *hostOnly {
+		if *repair {
+			return errors.New("--host and --repair cannot be combined")
+		}
+		return diagnoseHost(ctx)
+	}
 	if *repair {
 		if runtime.GOOS != "darwin" {
 			return errors.New("use sudo ephe config apply to repair the Linux service")
@@ -76,7 +84,8 @@ func runDoctor(args []string) error {
 	if runtime.GOOS == "darwin" {
 		return diagnoseMac(ctx, *path, *keyPath)
 	}
-	err := diagnose(ctx, os.Stdout, doctorPaths{config: *path, key: *keyPath, cache: *cacheDir}, doctorChecks{
+	paths := doctorPaths{config: *path, key: *keyPath, cache: *cacheDir}
+	checks := doctorChecks{
 		loadConfig: config.Load, readKey: config.ReadKey, probeScaleSet: orders.ProbeScaleSet,
 		checkImage: backend.CheckImage, hostArch: linuxHostArch(),
 		lookPath: exec.LookPath, checkKVM: checkKVM, preflight: func(ctx context.Context, cfg config.Config) error {
@@ -85,11 +94,36 @@ func runDoctor(args []string) error {
 			}
 			return errors.New("run sudo ephe doctor to check QEMU as the ephemera service account")
 		}, diskSpace: availableDisk,
-	})
+	}
+	cfg, configErr := config.Load(*path)
+	if configErr == nil && cfg.RunnerPools != nil {
+		var failures []error
+		for _, pool := range cfg.ExpandPools() {
+			fmt.Printf("Runner pool %s\n", pool.ID)
+			poolChecks := checks
+			poolChecks.loadConfig = func(string) (config.Config, error) { return pool.Config, nil }
+			if err := diagnose(ctx, os.Stdout, paths, poolChecks); err != nil {
+				failures = append(failures, fmt.Errorf("pool %s: %w", pool.ID, err))
+			}
+		}
+		for _, pool := range imageops.ConfiguredPools(cfg) {
+			if pool.Config.Runner.Execute {
+				continue
+			}
+			path, err := backend.CheckImage(ctx, pool.Config, host.StateDir(), *cacheDir)
+			if err != nil {
+				failures = append(failures, fmt.Errorf("check prepare-only image %s: %w", pool.ID, err))
+				continue
+			}
+			fmt.Printf("[OK]  Prepare-only image %s · %s\n", pool.ID, path)
+		}
+		return errors.Join(failures...)
+	}
+	err := diagnose(ctx, os.Stdout, paths, checks)
 	if err != nil {
 		return err
 	}
-	cfg, err := config.Load(*path)
+	cfg, err = config.Load(*path)
 	if err != nil || !cfg.Runner.Execute {
 		return err
 	}
@@ -349,4 +383,44 @@ func qemuPreflight(args []string) error {
 		return err
 	}
 	return backend.Check(context.Background())
+}
+
+func diagnoseHost(ctx context.Context) error {
+	fmt.Printf("Host: %s/%s\n", runtime.GOOS, runtime.GOARCH)
+	memory, err := service.HostMemoryMiB(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Host memory: %d MiB\n", memory)
+	disk, _, err := availableDisk(host.StateDir())
+	if err != nil {
+		disk, _, err = availableDisk("/")
+		if err != nil {
+			return err
+		}
+	}
+	fmt.Printf("Available disk: %d GiB\n", disk>>30)
+	var failures []error
+	tools := []string{"tart"}
+	if runtime.GOOS == "linux" {
+		platform, err := qemuplatform.ForArch(runtime.GOARCH)
+		if err != nil {
+			return err
+		}
+		tools = []string{platform.Binary, "qemu-img", "guestfish", "virt-customize", "virt-resize", "cloud-localds"}
+		if err := platform.CheckFirmware(); err != nil {
+			failures = append(failures, err)
+		}
+		if err := checkKVM(); err != nil {
+			failures = append(failures, fmt.Errorf("KVM access for the current user: %w", err))
+		}
+	}
+	for _, tool := range tools {
+		if _, err := exec.LookPath(tool); err != nil {
+			failures = append(failures, fmt.Errorf("required tool %s: %w", tool, err))
+		} else {
+			fmt.Printf("Available tool: %s\n", tool)
+		}
+	}
+	return errors.Join(failures...)
 }

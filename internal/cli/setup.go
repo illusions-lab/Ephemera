@@ -6,16 +6,17 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/illusions-lab/Ephemera/internal/host"
-	"github.com/illusions-lab/Ephemera/internal/orders"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime"
+	"syscall"
 	"time"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/illusions-lab/Ephemera/internal/cli/setup"
 	"github.com/illusions-lab/Ephemera/internal/config"
+	"github.com/illusions-lab/Ephemera/internal/host"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -82,7 +83,15 @@ func runSetup(args []string) error {
 		if !term.IsTerminal(os.Stdin.Fd()) || !term.IsTerminal(os.Stdout.Fd()) {
 			return errors.New("setup requires a terminal or --non-interactive with input files")
 		}
-		return setup.Run(destination, *appName, *existingApp, func() error { return runConfigApply(nil) })
+		return setup.Run(destination, *appName, *existingApp, func() error { return runConfigApply(nil) },
+			func(cfg config.Config, _ []byte) error {
+				if !cfg.Runner.Execute && cfg.RunnerPools == nil {
+					return nil
+				}
+				ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+				defer stop()
+				return prepareConfiguredImages(ctx, cfg, host.ImageCache(), false, "")
+			})
 	}
 	var err error
 	if *recoverKey {
@@ -125,10 +134,7 @@ func recoverSetupKey(dir, source, keyPath string) error {
 		return err
 	}
 	return config.RecoverSetupKey(dir, data, key, func() error {
-		_, err := orders.ProbeScaleSet(ctx, orders.Config{
-			ScopeURL: cfg.GitHub.ScopeURL, ScaleSetName: cfg.GitHub.ScaleSetName, RunnerGroup: cfg.RunnerGroup(),
-			AppID: cfg.GitHub.AppID, InstallationID: cfg.GitHub.InstallationID, PrivateKey: key,
-		})
+		_, err := setup.CheckGitHubAccess(ctx, cfg, key)
 		if err != nil {
 			return fmt.Errorf("validate replacement GitHub App key: %w", err)
 		}

@@ -31,6 +31,7 @@ func (r *reconciler) monitorImage(ctx context.Context, baseline func(context.Con
 		if err := r.submit(ctx, runnerEvent{kind: imageUnavailable, source: active}); err != nil {
 			return
 		}
+		r.images.preparing.Lock()
 		work, cancel := context.WithTimeout(ctx, 55*time.Minute)
 		var repaired preparedImage
 		var err error
@@ -49,7 +50,9 @@ func (r *reconciler) monitorImage(ctx context.Context, baseline func(context.Con
 			failures++
 			r.logger.Warn("Repair runner image", "image", active.id, "error", err)
 		}
-		if r.submit(ctx, runnerEvent{kind: imageRepaired, source: active, image: repaired, err: err}) != nil {
+		submitErr := r.submit(ctx, runnerEvent{kind: imageRepaired, source: active, image: repaired, err: err})
+		r.images.preparing.Unlock()
+		if submitErr != nil {
 			return
 		}
 		timer.Reset(backoff(max(2, failures)))

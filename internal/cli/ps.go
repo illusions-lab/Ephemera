@@ -52,8 +52,13 @@ func printInstances(output io.Writer, rows []status.Instance, all, quiet bool, n
 		return strings.Compare(a.ID, b.ID)
 	})
 	writer := tabwriter.NewWriter(output, 0, 4, 2, ' ', 0)
+	withPools := slices.ContainsFunc(rows, func(row status.Instance) bool { return row.Pool != "" })
 	if !quiet {
-		fmt.Fprintln(writer, "INSTANCE ID\tRUNNER\tSTATE\tAGE")
+		fmt.Fprint(writer, "INSTANCE ID\tRUNNER\tSTATE\tAGE")
+		if withPools {
+			fmt.Fprint(writer, "\tPOOL")
+		}
+		fmt.Fprintln(writer)
 	}
 	for _, row := range rows {
 		if !all && (row.State == "reclaiming" || row.State == "pending-deregistration") {
@@ -67,7 +72,11 @@ func printInstances(output io.Writer, rows []status.Instance, all, quiet bool, n
 		if !row.CreatedAt.IsZero() {
 			age = max(0, now.Sub(row.CreatedAt)).Truncate(time.Second).String()
 		}
-		fmt.Fprintf(writer, "%s\t%s\t%s\t%s\n", row.ID, row.Runner, row.State, age)
+		fmt.Fprintf(writer, "%s\t%s\t%s\t%s", row.ID, row.Runner, row.State, age)
+		if withPools {
+			fmt.Fprintf(writer, "\t%s", row.Pool)
+		}
+		fmt.Fprintln(writer)
 	}
 	return writer.Flush()
 }

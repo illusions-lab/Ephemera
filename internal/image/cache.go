@@ -161,6 +161,13 @@ func cacheTarget(root, key string) (string, error) {
 	return filepath.Join(root, target), nil
 }
 
+// VerifyCacheDirectory checks the disk contents against the cache manifest.
+// Callers must establish that the directory belongs to the intended cache.
+func VerifyCacheDirectory(ctx context.Context, dir string) error {
+	_, err := verifiedImage(ctx, dir)
+	return err
+}
+
 func verifiedImage(ctx context.Context, dir string) (Image, error) {
 	data, err := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	if err != nil {

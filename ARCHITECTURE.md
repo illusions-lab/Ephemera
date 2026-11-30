@@ -100,11 +100,12 @@ and the latest GitHub demand after the first statistics update.
 
 ## Runner execution design
 
-The first execution release runs one daemon, one Scale Set, and one selected
-backend per host. `orders` owns the GitHub session, acquisition, and runner
-registration APIs. A reconciler in `service` owns desired capacity and local
-runner lifecycles. `vm` owns host-specific provisioning and cleanup. Different
-guest profiles can be exposed through separate Scale Sets and `runs-on` names.
+One daemon runs the configured runner pools on a host. Each executing pool has
+its own Scale Set, concurrency limit, and instance records. `orders` owns GitHub
+sessions, acquisition, and runner registration. Pool reconcilers in `service`
+own desired capacity and VM lifecycles, and `vm` owns provisioning and cleanup.
+Version-specific `runs-on` targets identify individual pools. For Ubuntu, the
+generic target belongs to the highest executing version for its architecture.
 A remote host agent can use the same lifecycle contract in a later release.
 
 ### Scaling and assignment

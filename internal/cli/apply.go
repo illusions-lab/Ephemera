@@ -7,11 +7,13 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -81,28 +83,22 @@ func loadConfigCandidate(ctx context.Context) (configCandidate, error) {
 	if err != nil {
 		return configCandidate{}, err
 	}
-	if err := backend.CheckImageCandidate(ctx, cfg, host.StateDir()); err != nil {
-		return configCandidate{}, err
-	}
 	key, err := config.ReadKey(host.KeyPath())
 	if err != nil {
 		return configCandidate{}, err
 	}
 	probe, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if runtime.GOOS == "darwin" {
-		err = macSetupProbe(probe, cfg, key)
-	} else {
-		if cfg.VM.Backend != "qemu" || (cfg.Runner.Execute && cfg.VM.Arch != runtime.GOARCH) {
-			return configCandidate{}, errors.New("Linux requires QEMU and a guest matching the host architecture when executing jobs")
+	if cfg.RunnerPools != nil {
+		if err := checkPoolRoutingNames(probe, cfg, key); err != nil {
+			return configCandidate{}, err
 		}
-		_, err = orders.ProbeScaleSet(probe, orders.Config{
-			ScopeURL: cfg.GitHub.ScopeURL, ScaleSetName: cfg.GitHub.ScaleSetName, RunnerGroup: cfg.RunnerGroup(),
-			AppID: cfg.GitHub.AppID, InstallationID: cfg.GitHub.InstallationID, PrivateKey: key,
-		})
 	}
-	if err != nil {
-		return configCandidate{}, fmt.Errorf("check GitHub access: %w", err)
+	pools := cfg.ExpandPools()
+	for _, pool := range pools {
+		if err := checkPoolCandidate(probe, pool.Config, key); err != nil {
+			return configCandidate{}, fmt.Errorf("pool %s: %w", pool.ID, err)
+		}
 	}
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
@@ -110,6 +106,25 @@ func loadConfigCandidate(ctx context.Context) (configCandidate, error) {
 	}
 	digest, err := config.Digest(cfg)
 	return configCandidate{cfg: cfg, data: data, key: key, digest: digest}, err
+}
+
+func checkPoolCandidate(ctx context.Context, cfg config.Config, key []byte) error {
+	if err := backend.CheckImageCandidate(ctx, cfg, host.StateDir()); err != nil {
+		return err
+	}
+	if runtime.GOOS == "darwin" {
+		return macSetupProbe(ctx, cfg, key)
+	}
+	if cfg.VM.Backend != "qemu" || (cfg.Runner.Execute && cfg.VM.Arch != runtime.GOARCH) {
+		return errors.New("Linux requires QEMU and a guest matching the host architecture when executing jobs")
+	}
+	routing := runnerRouting(cfg, key)
+	routing.Labels = nil
+	_, err := orders.ProbeScaleSet(ctx, routing)
+	if err != nil {
+		return fmt.Errorf("check GitHub access: %w", err)
+	}
+	return nil
 }
 
 var ensureScaleSetLabels = orders.EnsureScaleSetLabels
@@ -138,15 +153,47 @@ func confirmConfigCandidate(ctx context.Context, candidate configCandidate, oldP
 		if changes != "" {
 			fmt.Print(changes)
 		}
+		oldRoutes, routes := old.DefaultRoutes(), cfg.DefaultRoutes()
+		for _, label := range slices.Sorted(maps.Keys(routes)) {
+			id := routes[label]
+			if oldRoutes[label] != id {
+				before := ""
+				if previous := oldRoutes[label]; previous != "" {
+					before = routeImageName(old.RunnerPools[previous].Image)
+				} else if strings.EqualFold(old.GitHub.ScaleSetName, label) {
+					before = routeImageName(old.VM.Image)
+				}
+				if before == "" {
+					before = "(unassigned)"
+				}
+				fmt.Printf("Default route %s: %s -> %s\n", label, before, routeImageName(cfg.RunnerPools[id].Image))
+			}
+		}
 	}
-	mode := "Observe only"
-	if cfg.Runner.Execute {
-		mode = "Execute jobs"
+	if cfg.RunnerPools != nil {
+		fmt.Printf("GitHub target %s · runner group %s\n", cfg.GitHub.ScopeURL, cfg.RunnerGroup())
+		for _, id := range slices.Sorted(maps.Keys(cfg.RunnerPools)) {
+			pool := cfg.RunnerPools[id]
+			if pool.PrepareOnly {
+				fmt.Printf("Pool %s · %s/%s · prepare only\n", id, pool.Image, pool.Arch)
+			} else {
+				fmt.Printf("Pool %s · %s/%s · up to %d jobs · runs-on: %s\n", id, pool.Image, pool.Arch, pool.MaxConcurrent, pool.ScaleSetName)
+			}
+		}
+		routes := cfg.DefaultRoutes()
+		for _, label := range slices.Sorted(maps.Keys(routes)) {
+			fmt.Printf("Default runs-on: %s -> %s\n", label, routes[label])
+		}
+	} else {
+		mode := "Observe only"
+		if cfg.Runner.Execute {
+			mode = "Execute jobs"
+		}
+		fmt.Printf("Target %s · %s · runner group %s\n%s · up to %d runners\nRequested labels %s\n",
+			cfg.GitHub.ScopeURL, cfg.GitHub.ScaleSetName, cfg.RunnerGroup(), mode, cfg.Runner.MaxConcurrent,
+			strings.Join(append([]string{cfg.GitHub.ScaleSetName}, cfg.ScaleSetLabels()...), ", "))
+		fmt.Println(setup.CapacityPreview(cfg))
 	}
-	fmt.Printf("Target %s · %s · runner group %s\n%s · up to %d runners\nRequested labels %s\n",
-		cfg.GitHub.ScopeURL, cfg.GitHub.ScaleSetName, cfg.RunnerGroup(), mode, cfg.Runner.MaxConcurrent,
-		strings.Join(append([]string{cfg.GitHub.ScaleSetName}, cfg.ScaleSetLabels()...), ", "))
-	fmt.Println(setup.CapacityPreview(cfg))
 	if yes {
 		return true, nil
 	}
@@ -160,19 +207,49 @@ func confirmConfigCandidate(ctx context.Context, candidate configCandidate, oldP
 	return confirmed, err
 }
 
+func routeImageName(image string) string {
+	if image == "ubuntu" {
+		return "ubuntu-24.04"
+	}
+	return image
+}
+
 func checkConfigRecovery(candidate config.Config, activePath string) error {
 	active, err := config.Load(activePath)
-	if err == nil && active.GitHub.ScopeURL == candidate.GitHub.ScopeURL &&
-		active.GitHub.ScaleSetName == candidate.GitHub.ScaleSetName && active.RunnerGroup() == candidate.RunnerGroup() &&
-		active.VM.Backend == candidate.VM.Backend && active.VMDataPath(host.StateDir()) == candidate.VMDataPath(host.StateDir()) {
-		return nil
+	if err != nil && !os.IsNotExist(err) {
+		return err
 	}
-	records, err := filepath.Glob(filepath.Join(host.StateDir(), "*.json"))
+	oldPools, newPools := map[string]config.Config{}, map[string]config.Config{}
+	for _, pool := range active.ExpandPools() {
+		oldPools[pool.ID] = pool.Config
+	}
+	for _, pool := range candidate.ExpandPools() {
+		newPools[pool.ID] = pool.Config
+	}
+	root := host.StateDir()
+	dirs, err := filepath.Glob(filepath.Join(root, "pools", "*"))
 	if err != nil {
 		return err
 	}
-	if len(records) != 0 {
-		return errors.New("old runner recovery records remain; let the current service finish cleanup and retry")
+	for _, dir := range append(dirs, root) {
+		id := "default"
+		if dir != root {
+			id = filepath.Base(dir)
+		}
+		previous, hadOld := oldPools[id]
+		next, hasNext := newPools[id]
+		if active.Version != 0 && hadOld && hasNext && previous.GitHub.ScopeURL == next.GitHub.ScopeURL &&
+			previous.GitHub.ScaleSetName == next.GitHub.ScaleSetName && previous.RunnerGroup() == next.RunnerGroup() &&
+			previous.VM.Backend == next.VM.Backend && previous.VMDataPath(dir) == next.VMDataPath(dir) {
+			continue
+		}
+		records, err := filepath.Glob(filepath.Join(dir, "*.json"))
+		if err != nil {
+			return err
+		}
+		if len(records) != 0 {
+			return fmt.Errorf("old recovery records remain for pool %s; let the current service finish cleanup and retry", id)
+		}
 	}
 	return nil
 }
@@ -242,6 +319,20 @@ func runLinuxConfigStep(args []string) error {
 		if err != nil || !ok {
 			return err
 		}
+		for _, id := range slices.Sorted(maps.Keys(candidate.cfg.RunnerPools)) {
+			pool := candidate.cfg.RunnerPools[id]
+			selected := candidate.cfg.ProjectPool(pool)
+			if selected.GitHub.ScaleSetName == "" {
+				selected.GitHub.ScaleSetName = id
+			}
+			data, err := yaml.Marshal(selected)
+			if err != nil {
+				return err
+			}
+			if err := runAsServiceUser(ctx, string(data), "image", "prepare", "--config", "-"); err != nil {
+				return fmt.Errorf("prepare image for pool %s: %w", id, err)
+			}
+		}
 		if err := os.WriteFile(filepath.Join(dir, "config.yaml"), candidate.data, 0644); err != nil {
 			return err
 		}
@@ -277,6 +368,9 @@ func runLinuxConfigStep(args []string) error {
 		}
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
+		if cfg.RunnerPools != nil {
+			return runPoolRoutingStep(ctx, args[0], dir, cfg, key)
+		}
 		routing := runnerRouting(cfg, key)
 		path := filepath.Join(dir, "routing.json")
 		if args[0] == "plan-routing" {
@@ -308,7 +402,7 @@ func runLinuxConfigStep(args []string) error {
 		if err != nil {
 			return err
 		}
-		if running.ConfigDigest != string(expected) || running.Phase != "Healthy" || running.GitHub != "connected" {
+		if running.ConfigDigest != string(expected) || running.Phase != "Healthy" || (running.GitHub != "connected" && running.Intake != "prepare-only") {
 			return errors.New("service did not report healthy with the expected configuration")
 		}
 		return nil

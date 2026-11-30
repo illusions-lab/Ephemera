@@ -38,8 +38,10 @@ func MacDefaults() Config {
 }
 
 type Config struct {
-	Version int
-	GitHub  struct {
+	RunnerPools map[string]RunnerPool `yaml:"runner_pools,omitempty"`
+	Version     int
+	GitHub      struct {
+		RoutePrefix    string    `yaml:"route_prefix,omitempty"`
 		RunnerGroup    string    `yaml:"runner_group,omitempty"`
 		Labels         *[]string `yaml:"labels,omitempty"`
 		ScopeURL       string    `yaml:"scope_url"`
@@ -103,6 +105,10 @@ func LoadReader(path string, reader io.Reader) (Config, error) {
 		return cfg, fmt.Errorf("%s: expected exactly one YAML document", path)
 	}
 	cfg = input.Config
+	if cfg.RunnerPools != nil {
+		// A configured pool set keeps the editor in image mode, including prepare-only pools.
+		cfg.Runner.Execute = true
+	}
 	if input.LegacySources != nil {
 		if cfg.ImageSources != nil {
 			return cfg, errors.New("use only one of image or the legacy images key")
@@ -126,7 +132,7 @@ func (cfg Config) ScaleSetLabels() []string {
 		labels = []string{"self-hosted", "macOS", "ARM64"}
 	case "qemu":
 		switch cfg.VM.Image {
-		case "ubuntu":
+		case "ubuntu", image.Ubuntu2604:
 			labels = []string{"self-hosted", "Linux"}
 		case "windows":
 			labels = []string{"self-hosted", "Windows"}
@@ -160,6 +166,9 @@ var localTartImageReference = regexp.MustCompile(`^local:(github-macos26|apple-m
 var tartImageReference = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]*(:[0-9]+)?/[a-z0-9][a-z0-9._/-]*@sha256:[a-f0-9]{64}$`)
 
 func (cfg Config) Validate() error {
+	if cfg.RunnerPools != nil {
+		return cfg.validatePools()
+	}
 	switch {
 	case cfg.Version != 1:
 		return errors.New("version must be 1")

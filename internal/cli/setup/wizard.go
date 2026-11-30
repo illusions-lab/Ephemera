@@ -2,10 +2,12 @@ package setup
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -13,11 +15,12 @@ import (
 	"charm.land/huh/v2"
 	"github.com/illusions-lab/Ephemera/internal/config"
 	"go.yaml.in/yaml/v3"
+	"golang.org/x/sys/unix"
 )
 
-func Run(path, appName string, existingApp bool, apply func() error) error {
+func Run(path, appName string, existingApp bool, apply func() error, validate func(config.Config, []byte) error) error {
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		if err := configureFirstRun(path, appName, existingApp, true, config.Defaults(), nil); err != nil {
+		if err := configureFirstRun(path, appName, existingApp, true, config.Defaults(), validate); err != nil {
 			return finishSetup(err)
 		}
 		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
@@ -34,7 +37,7 @@ func Run(path, appName string, existingApp bool, apply func() error) error {
 		var action string
 		err := huh.NewSelect[string]().Title("Ephemera setup").Description(notice).Options(
 			huh.NewOption("Edit configuration", "edit"),
-			huh.NewOption("Prepare a golden image", "image"),
+			huh.NewOption("Prepare configured images", "prepare"),
 			huh.NewOption("Apply configuration and start or restart service", "apply"),
 			huh.NewOption("Exit", "exit"),
 		).Value(&action).Run()
@@ -47,8 +50,12 @@ func Run(path, appName string, existingApp bool, apply func() error) error {
 		switch action {
 		case "edit":
 			err = Edit(path)
-		case "image":
-			err = prepareFromCatalog(path)
+		case "prepare":
+			var cfg config.Config
+			cfg, err = config.Load(path)
+			if err == nil && validate != nil {
+				err = validate(cfg, nil)
+			}
 		case "apply":
 			err = apply()
 		}
@@ -62,7 +69,11 @@ func Run(path, appName string, existingApp bool, apply func() error) error {
 // RunLocal configures GitHub credentials and runner settings without controlling a service.
 func RunLocal(path, appName string, existingApp bool) error {
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		return finishSetup(configureFirstRun(path, appName, existingApp, false, config.Defaults(), nil))
+		cfg := config.Defaults()
+		if runtime.GOOS == "darwin" {
+			cfg = config.MacDefaults()
+		}
+		return finishSetup(configureFirstRun(path, appName, existingApp, false, cfg, nil))
 	} else if err != nil {
 		return err
 	}
@@ -70,26 +81,33 @@ func RunLocal(path, appName string, existingApp bool) error {
 }
 
 func configureFirstRun(path, appName string, existingApp, systemSetup bool, cfg config.Config, validate func(config.Config, []byte) error) error {
-	if err := editRunner(&cfg); err != nil {
+	cfg.Runner.Execute = true
+	cfg.Runner.MaxConcurrent = 1
+	if err := chooseFirstRunMode(&cfg); err != nil {
 		return err
 	}
 	// First-run setup enables image updates by default and lets the user opt out.
 	enabled := true
 	cfg.Runner.ImageAutoUpdate = &enabled
 	cfg.VM.PruneOnDiskPressure = true
-	if err := editVM(&cfg); err != nil {
-		return err
+	if cfg.Runner.Execute {
+		if err := configureNewPools(&cfg); err != nil {
+			return err
+		}
 	}
 	if cfg.Runner.ImageAutoUpdate == nil {
 		cfg.Runner.ImageAutoUpdate = &enabled
 	}
+	if err := reviewPools(&cfg, "Review local runner settings", "Continue to GitHub"); err != nil {
+		return err
+	}
 	if existingApp {
 		return configureExistingApp(path, cfg, validate)
 	}
-	if err := editScaleSetRouting(&cfg); err != nil {
+	if err := editRunnerGroup(&cfg); err != nil {
 		return err
 	}
-	return createGitHubApp(cfg.GitHub.ScaleSetName, appName, systemSetup, systemSetup || cfg.VM.Backend == "tart",
+	return createGitHubApp(cfg.GitHub.ScaleSetName, appName, systemSetup, systemSetup || cfg.VM.Backend == "tart", len(cfg.RunnerPools) != 0,
 		func(connection githubConnection) error { return saveGitHubSetup(path, cfg, connection, validate) })
 }
 
@@ -109,7 +127,6 @@ func saveGitHubSetup(path string, cfg config.Config, connection githubConnection
 	fmt.Printf("  Installation ID:  %d\n", connection.InstallationID)
 	fmt.Printf("  GitHub target:    %s\n", connection.Scope)
 	fmt.Printf("  Permission:       %s (write)\n", permission)
-	fmt.Printf("  Runner scale set: %q\n", connection.ScaleSet)
 	fmt.Printf("  Configuration:    %s\n\n", path)
 	return nil
 }
@@ -122,53 +139,45 @@ func finishSetup(err error) error {
 }
 
 func configureExistingApp(path string, cfg config.Config, validate func(config.Config, []byte) error) error {
-	if err := editGitHub(&cfg); err != nil {
-		return err
-	}
 	var keyPath string
-	if err := huh.NewInput().Title("Path to GitHub App private key").Value(&keyPath).Validate(func(path string) error {
-		_, err := config.ReadKey(strings.TrimSpace(path))
-		return err
-	}).Run(); err != nil {
-		return err
+	for {
+		if err := editGitHub(&cfg); err != nil {
+			return err
+		}
+		if err := huh.NewInput().Title("Path to GitHub App private key").Value(&keyPath).Validate(func(path string) error {
+			_, err := config.ReadKey(strings.TrimSpace(path))
+			return err
+		}).Run(); err != nil {
+			return err
+		}
+		key, err := config.ReadKey(strings.TrimSpace(keyPath))
+		if err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		_, err = CheckGitHubAccess(ctx, configurationForSave(cfg), key)
+		cancel()
+		if err == nil {
+			_, err = writeFirstSetup(path, cfg, key, validate)
+			return err
+		}
+		retry, err := confirmSetup("Retry the GitHub connection?", err.Error())
+		if err != nil || !retry {
+			return err
+		}
 	}
-	key, err := config.ReadKey(strings.TrimSpace(keyPath))
-	if err != nil {
-		return err
-	}
-	_, err = writeFirstSetup(path, cfg, key, validate)
-	return err
 }
 
 func writeFirstSetup(path string, cfg config.Config, key []byte, validate func(config.Config, []byte) error) (bool, error) {
+	if err := reviewPools(&cfg, "Review configuration", "Save configuration"); err != nil {
+		return false, err
+	}
+	cfg = configurationForSave(cfg)
 	if err := cfg.Validate(); err != nil {
 		return false, err
 	}
 	data, err := yaml.Marshal(cfg)
 	if err != nil {
-		return false, err
-	}
-	mode := "Observe only"
-	if cfg.Runner.Execute {
-		mode = "Execute jobs when service starts"
-	}
-	machine := cfg.VM.Image + "/" + cfg.VM.Arch
-	if cfg.VM.Backend == "tart" {
-		machine = cfg.VM.ImageRef
-	}
-	resources := fmt.Sprintf("%d CPUs · %d MiB per VM", cfg.VM.VCPUs, cfg.VM.MemoryMiB)
-	if cfg.VM.Backend == "qemu" {
-		resources += fmt.Sprintf(" · %d GiB guest disk", max(12, cfg.VM.DiskGiB))
-	} else if cfg.VM.DiskGiB > 0 {
-		resources += fmt.Sprintf(" · %d GiB guest disk", cfg.VM.DiskGiB)
-	} else {
-		resources += " · guest disk inherited from image"
-	}
-	summary := fmt.Sprintf("%s · %s\nRunner group %s\nLabels: %s\n%s · up to %d runners\n%s\n%s",
-		cfg.GitHub.ScopeURL, cfg.GitHub.ScaleSetName, cfg.RunnerGroup(),
-		strings.Join(append([]string{cfg.GitHub.ScaleSetName}, cfg.ScaleSetLabels()...), ", "), mode, cfg.Runner.MaxConcurrent, machine, resources)
-	ok, err := confirmSetup("Save this configuration?", summary+"\n"+CapacityPreview(cfg))
-	if err != nil || !ok {
 		return false, err
 	}
 	if validate != nil {
@@ -180,7 +189,22 @@ func writeFirstSetup(path string, cfg config.Config, key []byte, validate func(c
 	return err == nil, err
 }
 
-func saveEditedConfig(path string, before, data []byte) error {
+// SaveEditedConfig stages a draft if it still matches the caller's snapshot.
+func SaveEditedConfig(path string, before, data []byte) error {
+	fd, err := unix.Open(path+".lock", unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return fmt.Errorf("open configuration lock: %w", err)
+	}
+	defer unix.Close(fd)
+	for {
+		err = unix.Flock(fd, unix.LOCK_EX)
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("lock configuration: %w", err)
+	}
 	current, err := config.Load(path)
 	if err != nil {
 		return err

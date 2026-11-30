@@ -184,6 +184,8 @@ func printStatus(w io.Writer, report statusReport) {
 	fmt.Fprintf(w, "%-13s %s\n", "GitHub", s.GitHub)
 	if s.Scope != "" {
 		fmt.Fprintf(w, "%-13s %s\n", "Target", s.Scope)
+	}
+	if s.ScaleSet != "" {
 		fmt.Fprintf(w, "%-13s %q\n", "Scale Set", s.ScaleSet)
 	}
 	if s.RunnerGroup != "" {
@@ -237,6 +239,22 @@ func printStatus(w io.Writer, report statusReport) {
 		fmt.Fprintf(w, "%-13s %d available · %d assigned · %d running · %d target runners\n",
 			"GitHub jobs", s.Demand.Available, s.Demand.Assigned, s.Demand.Running, s.Demand.TargetRunners)
 		fmt.Fprintf(w, "%-13s %s\n", "Demand data", s.Demand.UpdatedAt.Format(time.RFC3339))
+	}
+	for _, pool := range s.Pools {
+		fmt.Fprintf(w, "Pool %s: %s/%s · %s · %s", pool.ID, pool.Image, pool.Arch, pool.Phase, pool.Intake)
+		if pool.MaxConcurrent > 0 {
+			fmt.Fprintf(w, " · up to %d jobs", pool.MaxConcurrent)
+		}
+		fmt.Fprintln(w)
+		if pool.ScaleSet != "" {
+			fmt.Fprintf(w, "  runs-on: %s\n", pool.ScaleSet)
+		}
+		if pool.Labels != nil && len(*pool.Labels) > 0 {
+			fmt.Fprintf(w, "  labels: %s\n", strings.Join(*pool.Labels, ", "))
+		}
+		if pool.ImageUpdate != nil {
+			fmt.Fprintf(w, "  image revision: %s\n", pool.ImageUpdate.Current)
+		}
 	}
 }
 

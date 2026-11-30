@@ -60,6 +60,8 @@ type imageUpdates struct {
 	checkSource        func(context.Context, string) error
 	imagePath          func(string) string
 	pruneOnPressure    bool
+	privatePruneRoot   string
+	pruneGuard         func() error
 	preparing          sync.Mutex
 	imageBytes         func(string) (uint64, error)
 	cacheMax           uint64
@@ -75,6 +77,8 @@ func newImageUpdates(cfg config.Config, root string, selection backend.Selection
 	managedCache := filepath.Join(root, "image-channel", "cache")
 	if cfg.VM.ImageCacheDir != "" {
 		managedCache = filepath.Join(cfg.VM.ImageCacheDir, "channel")
+	} else if cfg.VM.Backend == "qemu" {
+		u.privatePruneRoot = managedCache
 	}
 	if selection.VM != nil && cfg.VM.Backend == "tart" {
 		tart := selection.VM.(*vm.Tart)
@@ -456,17 +460,10 @@ func (r *reconciler) imageOutcome(i vm.Instance, event runnerEvent) {
 			}
 			return
 		}
-		r.retire(&next, *r.active.Load())
-		next.RollbackReason = event.stage
-		next.Rejected = append(append([]imagechannel.Recipe(nil), next.Rejected...), *next.Current)
-		next.Current, next.Previous, next.RolledBack, next.Failures = u.previous.recipe, nil, true, 0
-		next.FailureImage = ""
-		if err := u.save(next); err != nil {
+		if err := r.applyImageRollback(next, event.stage); err != nil {
 			u.logger.Error("Save image rollback", "error", err)
 			return
 		}
-		r.setImage(u.previous)
-		u.previous = u.baseline
 		u.logger.Warn("Rolled back runner image", "reason", event.stage, "revision", i.ImageRevision)
 		return
 	}

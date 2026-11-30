@@ -50,7 +50,7 @@ func TestSaveEditedConfig(t *testing.T) {
 				want = append([]byte("# external edit\n"), encode(cfg)...)
 				write(want)
 			}
-			err = saveEditedConfig(path, before, candidate)
+			err = SaveEditedConfig(path, before, candidate)
 			if externalEdit {
 				if err == nil || !strings.Contains(err.Error(), "changed while setup was open") {
 					t.Fatalf("expected edit conflict, got %v", err)

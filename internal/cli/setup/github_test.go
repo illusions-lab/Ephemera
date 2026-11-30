@@ -76,7 +76,7 @@ func TestBrowserGitHubAppSetup(t *testing.T) {
 				stop:    func() { close(tunnelStopped) },
 			}, nil
 		}
-		connection, err := waitForGitHubApp(ctx, "ephemera-ubuntu-amd64", "", true, client, openTunnel, func(_, localURL, publicURL string) {
+		connection, err := waitForGitHubApp(ctx, "ephemera-ubuntu-amd64", "", true, false, client, openTunnel, func(_, localURL, publicURL string) {
 			start <- [2]string{localURL, publicURL}
 		}, func(githubConnection) error {
 			close(awaitingTerminal)

@@ -1,0 +1,36 @@
+name: CLI & Setup E2E
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/cli-setup-e2e.yml'
+      - 'scripts/ci-cli-setup-e2e.sh'
+      - 'scripts/ci-pools-github.py'
+      - 'scripts/ci-setup-browser.py'
+      - 'scripts/ci-setup-dual.py'
+      - 'configs/**'
+      - 'cmd/**'
+      - 'internal/**'
+      - 'go.mod'
+      - 'go.sum'
+permissions:
+  contents: read
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install terminal test driver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y expect python3-pexpect python3-pyte python3-yaml
+      - name: Exercise CLI, terminal setup, and multi-pool routing
+        run: bash scripts/ci-cli-setup-e2e.sh --fixture
+      - name: Check pool isolation and guarded image operations
+        run: go test ./internal/service -run 'Test(PoolStatus|PrepareOnlyService|HostBudget|ManualImageRollback|ManualPrune)'

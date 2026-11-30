@@ -25,20 +25,26 @@ type Identity struct {
 type Job struct {
 	Identity
 	Repository, Name, Runner string
+	Pool                     string
 	Run                      int64
 	Started                  time.Time
 }
 
 type Snapshot struct {
-	Jobs    []Job
-	Pending bool
-	Ready   bool
-	Changed bool
+	Prune    *PrunePreview    `json:",omitempty"`
+	Rollback *RollbackPreview `json:",omitempty"`
+	Error    string           `json:",omitempty"`
+	Jobs     []Job
+	Pending  bool
+	Ready    bool
+	Changed  bool
 }
 
 type Request struct {
-	Abort []Identity
-	View  []Identity
+	Prune    *PruneRequest    `json:",omitempty"`
+	Rollback *RollbackRequest `json:",omitempty"`
+	Abort    []Identity
+	View     []Identity
 }
 
 func Path(root string) string { return filepath.Join(root, "ctl.sock") }
@@ -181,6 +187,9 @@ func drain(ctx context.Context, root string, input *os.File, output *os.File, op
 				elapsed := "unknown"
 				if !job.Started.IsZero() {
 					elapsed = time.Since(job.Started).Round(time.Second).String()
+				}
+				if job.Pool != "" {
+					fmt.Fprintf(output, "pool=%s ", job.Pool)
 				}
 				fmt.Fprintf(output, "repository=%q run=%d job=%q runner=%s duration=%s instance=%s request=%d\n",
 					job.Repository, job.Run, job.Name, job.Runner, elapsed, job.Instance, job.Request)

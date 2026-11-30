@@ -29,6 +29,8 @@ import (
 
 	"charm.land/huh/v2"
 	"github.com/golang-jwt/jwt/v4"
+	"github.com/illusions-lab/Ephemera/internal/config"
+	"github.com/illusions-lab/Ephemera/internal/orders"
 )
 
 const githubAPI = "https://api.github.com"
@@ -38,6 +40,31 @@ var githubPathPart = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 
 //go:embed examples/github-organization.png examples/github-repository.png
 var githubExamples embed.FS
+
+// CheckGitHubAccess verifies the installation and lists Scale Sets which have
+// yet to be created. Draft labels need not have been applied.
+func CheckGitHubAccess(ctx context.Context, cfg config.Config, key []byte) ([]string, error) {
+	pools := cfg.ExpandPools()
+	if len(pools) == 0 {
+		pools = []config.PoolConfig{{ID: "default", Config: cfg}}
+	}
+	var missing []string
+	for _, pool := range pools {
+		routing := orders.Config{
+			ScopeURL: cfg.GitHub.ScopeURL, RunnerGroup: cfg.RunnerGroup(),
+			ScaleSetName: pool.Config.GitHub.ScaleSetName, AppID: cfg.GitHub.AppID,
+			InstallationID: cfg.GitHub.InstallationID, PrivateKey: key,
+		}
+		found, err := orders.ProbeScaleSet(ctx, routing)
+		if err != nil {
+			return nil, fmt.Errorf("check GitHub access for pool %s: %w", pool.ID, err)
+		}
+		if !found && routing.ScaleSetName != "" {
+			missing = append(missing, routing.ScaleSetName)
+		}
+	}
+	return missing, nil
+}
 
 type githubApp struct {
 	ID   int64  `json:"id"`
@@ -145,19 +172,21 @@ form { margin: 1em 0; }
 <label for="app-name">GitHub App name</label>
 <p id="app-name-help" class="help">This name appears in GitHub's App settings and can be up to {{.AppNameLimit}} characters. You can keep the suggested name or edit it.</p>
 <input id="app-name" name="app_name" aria-describedby="app-name-help" maxlength="{{.AppNameLimit}}" value="{{.AppName}}">
+{{if not .PoolRouting}}
 <details>
 <summary>Advanced settings</summary>
 <label for="scale">Runner Scale Set name</label>
 <p id="scale-help" class="help">Workflows use this name in <code>runs-on</code> to target the scale set. Keep the default unless your workflows need a specific name.</p>
 <input id="scale" name="scale" aria-describedby="scale-help" maxlength="128" value="{{.ScaleSet}}">
 </details>
+{{end}}
 <p><button type="submit">Continue</button></p>
 </form>
 {{if .CreateURLs}}</details>{{end}}
 {{end}}
 {{if eq .Step 5}}
 <h2>5. Save the configuration in the terminal</h2>
-<p>Return to the terminal where you started setup and confirm <strong>Save this configuration?</strong></p>
+<p>Return to the terminal where you started setup and review your settings, then select <strong>Save configuration</strong></p>
 {{if .SystemSetup}}
 <h2>6. Confirm service startup in the terminal</h2>
 <p>After saving, confirm <strong>Apply configuration now?</strong> to start the Ephemera service.</p>
@@ -171,13 +200,13 @@ type githubCreateOption struct {
 
 type githubPageData struct {
 	Step, AppNameLimit                                                                        int
-	SystemSetup                                                                               bool
+	SystemSetup, PoolRouting                                                                  bool
 	ExamplesURL                                                                               string
 	Target, TargetURL, ScopeInput, ScaleSet, AppName, Message, InstallURL, CheckURL, Manifest string
 	CreateURLs                                                                                []githubCreateOption
 }
 
-func createGitHubApp(scaleSet, appName string, systemSetup, allowTunnel bool, onVerified func(githubConnection) error) error {
+func createGitHubApp(scaleSet, appName string, systemSetup, allowTunnel, poolRouting bool, onVerified func(githubConnection) error) error {
 	useTunnel := allowTunnel && !browserOnThisHost()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -201,7 +230,7 @@ func createGitHubApp(scaleSet, appName string, systemSetup, allowTunnel bool, on
 			return tunnel, nil
 		}
 	}
-	connection, err := waitForGitHubApp(wait, scaleSet, appName, systemSetup, client, openTunnel, func(address, localURL, publicURL string) {
+	connection, err := waitForGitHubApp(wait, scaleSet, appName, systemSetup, poolRouting, client, openTunnel, func(address, localURL, publicURL string) {
 		showBrowserSetup(wait, address, localURL, publicURL)
 		if publicURL == "" && !useTunnel {
 			openSetupBrowser(wait, localURL)
@@ -311,7 +340,7 @@ func hostGitHubAppName(hostname string, number int) string {
 	return strings.TrimSpace(truncateGitHubAppName(name, limit)) + suffix
 }
 
-func waitForGitHubApp(ctx context.Context, defaultScaleSet, defaultAppName string, systemSetup bool, client *http.Client, openTunnel func(context.Context, string) (*quickTunnel, error), ready func(address, localURL, publicURL string), onVerified func(githubConnection) error) (githubConnection, error) {
+func waitForGitHubApp(ctx context.Context, defaultScaleSet, defaultAppName string, systemSetup, poolRouting bool, client *http.Client, openTunnel func(context.Context, string) (*quickTunnel, error), ready func(address, localURL, publicURL string), onVerified func(githubConnection) error) (githubConnection, error) {
 	defaultAppName = strings.TrimSpace(defaultAppName)
 	if defaultAppName == "" {
 		hostname, _ := os.Hostname()
@@ -356,7 +385,7 @@ func waitForGitHubApp(ctx context.Context, defaultScaleSet, defaultAppName strin
 	result := make(chan githubConnection, 1)
 
 	render := func(w http.ResponseWriter, r *http.Request, message string) {
-		page := githubPageData{Step: 1, Target: target.scope, Message: message, AppNameLimit: githubAppNameLimit, SystemSetup: systemSetup, ExamplesURL: examplesPath}
+		page := githubPageData{Step: 1, Target: target.scope, Message: message, AppNameLimit: githubAppNameLimit, SystemSetup: systemSetup, PoolRouting: poolRouting, ExamplesURL: examplesPath}
 		switch {
 		case connected:
 			page.Step = 5
@@ -428,7 +457,7 @@ func waitForGitHubApp(ctx context.Context, defaultScaleSet, defaultAppName strin
 			return
 		}
 		scale := strings.TrimSpace(r.PostForm.Get("scale"))
-		if scale == "" {
+		if scale == "" || poolRouting {
 			scale = defaultScaleSet
 		}
 		appName := strings.TrimSpace(r.PostForm.Get("app_name"))

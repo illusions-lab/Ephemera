@@ -62,10 +62,25 @@ func Run(args []string) error {
 		return runSetup(args[1:])
 	case len(args) >= 2 && args[0] == "image" && args[1] == "migrate-cache":
 		return migrateCache(args[2:])
+	case len(args) >= 2 && args[0] == "image" && args[1] == "available":
+		return availableImages(args[2:])
+	case len(args) >= 2 && args[0] == "image" && args[1] == "list":
+		return listImages(args[2:])
 	case len(args) >= 2 && args[0] == "image" && args[1] == "prepare":
 		return prepareImage(args[2:])
+	case len(args) >= 2 && args[0] == "image" && args[1] == "select":
+		return selectImage(args[2:])
+	case len(args) >= 2 && args[0] == "image" && args[1] == "rollback":
+		return rollbackImage(args[2:])
+	case len(args) >= 2 && args[0] == "image" && args[1] == "prune":
+		return pruneImages(args[2:])
 	case len(args) >= 2 && args[0] == "image" && args[1] == "check-host-xcode":
 		return checkHostXcode(args[2:])
+	case args[0] == "image" && (len(args) == 1 || args[1] == "--help"):
+		fmt.Println("usage: ephe image <available | list | prepare | select | rollback | prune | migrate-cache | check-host-xcode>")
+		return nil
+	case len(args) >= 2 && args[0] == "github" && args[1] == "check":
+		return runGitHubCheck(args[2:])
 	case args[0] == "config":
 		return runConfig(args[1:])
 	default:

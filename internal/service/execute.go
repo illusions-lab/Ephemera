@@ -16,10 +16,18 @@ import (
 
 type listenFunc func(context.Context, orders.Config, *slog.Logger, func(context.Context, orders.Update) error) error
 
+type poolExecution struct {
+	group       *control.Group
+	poolID      string
+	hostBudget  *hostBudget
+	images      *imageUpdates
+	reportImage func(string)
+}
+
 func execute(ctx context.Context, cfg config.Config, github orders.Config, namespace string, store instanceStore,
 	backend vm.Backend, runners registry, logger *slog.Logger, listen listenFunc,
-	prepare func() (string, func() error, error),
-	report func(bool, bool, bool, orders.Update, status.Instances) error, reportRows func([]status.Instance), updates ...*imageUpdates,
+	prepare func() (string, func() error, error), options poolExecution,
+	report func(bool, bool, bool, orders.Update, status.Instances) error, reportRows func([]status.Instance),
 ) error {
 	template := vm.Instance{
 		Backend: cfg.VM.Backend, Namespace: namespace,
@@ -35,23 +43,32 @@ func execute(ctx context.Context, cfg config.Config, github orders.Config, names
 	r := &reconciler{
 		backend: backend, registry: runners, store: store, template: template,
 		intakePaused: github.IntakePaused, limit: github.MaxConcurrent, startupTimeout: cfg.Runner.StartupTimeout, idleTimeout: cfg.Runner.IdleTimeout,
-		logger: logger, events: make(chan runnerEvent), instances: make(map[string]*instanceState), report: report, reportRows: reportRows,
+		logger: logger, events: make(chan runnerEvent), instances: make(map[string]*instanceState), report: report, reportRows: reportRows, reportImage: options.reportImage,
 	}
-	if len(updates) > 0 {
-		r.images = updates[0]
-	}
+	r.images = options.images
 	listenCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	defer stop()
 	var capacity atomic.Int64
 	if github.Owner != "" {
 		disk := uint64(max(12, cfg.VM.DiskGiB)) * gib
 		root := cfg.VMDataPath(string(store))
-		r.budget = &resourceBudget{root: root, disk: disk, diskReserve: uint64(cfg.VM.HostDiskReserveGiB) * gib, sample: availableDiskBytes}
-		closeControl, err := control.Listen(listenCtx, string(store), r.serveDrain)
-		if err != nil {
-			return err
+		if namespace != "" {
+			root = namespace
 		}
-		defer closeControl()
+		r.budget = &resourceBudget{root: root, disk: disk, diskReserve: uint64(cfg.VM.HostDiskReserveGiB) * gib, sample: availableDiskBytes}
+		if options.hostBudget != nil {
+			r.sharedBudget = &poolBudget{host: options.hostBudget, path: root,
+				disk: disk, diskReserve: r.budget.reservedDisk(), memory: uint64(cfg.VM.MemoryMiB) << 20, memoryReserve: uint64(max(0, cfg.VM.HostReserveMiB)) << 20}
+		}
+		if options.group != nil {
+			defer options.group.Register(options.poolID, r.serveDrain, r.serveImageOperation)()
+		} else {
+			closeControl, err := control.Listen(listenCtx, string(store), r.serveDrain)
+			if err != nil {
+				return err
+			}
+			defer closeControl()
+		}
 	}
 	github.BeginAcquire = func() (func(), bool) {
 		if ctx.Err() != nil || (github.IntakePaused != nil && github.IntakePaused()) || capacity.Load() == 0 || r.imageBlocked.Load() {
